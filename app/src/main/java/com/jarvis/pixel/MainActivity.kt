@@ -113,6 +113,16 @@ fun JarvisAssistantScreen() {
 
     fun runCommandOrAi(input: String) {
         val trimmed = input.trim()
+        OutlinedButton(
+    onClick = {
+        val ok = ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
+            PackageManager.PERMISSION_GRANTED
+        if (ok) cameraLauncher.launch(null)
+        else cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+    }
+) {
+    Text("VER CON CÁMARA", color = cyan, fontSize = 12.sp)
+}
         if (trimmed.isEmpty()) return
         val lower = trimmed.lowercase()
 
