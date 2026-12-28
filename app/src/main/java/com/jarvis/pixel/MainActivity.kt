@@ -52,6 +52,25 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
+var lastPhotoBase64 by remember { mutableStateOf<String?>(null) }
+
+val cameraLauncher = rememberLauncherForActivityResult(
+    ActivityResultContracts.TakePicturePreview()
+) { bitmap ->
+    if (bitmap != null) {
+        val out = java.io.ByteArrayOutputStream()
+        bitmap.compress(android.graphics.Bitmap.CompressFormat.JPEG, 75, out)
+        lastPhotoBase64 = android.util.Base64.encodeToString(out.toByteArray(), android.util.Base64.NO_WRAP)
+        statusText = "CAPTURA LISTA PARA ANALIZAR"
+    }
+}
+
+val cameraPermissionLauncher = rememberLauncherForActivityResult(
+    ActivityResultContracts.RequestPermission()
+) { granted ->
+    if (granted) cameraLauncher.launch(null)
+    else statusText = "PERMISO DE CÁMARA DENEGADO"
+}
 fun JarvisAssistantScreen() {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
