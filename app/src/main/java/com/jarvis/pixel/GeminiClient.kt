@@ -10,7 +10,7 @@ import java.net.URL
 
 object GeminiClient {
     // Usa un modelo disponible en tu clave de AI Studio; si cambian nombres, ajústalo aquí.
-    private const val MODEL = "gemini-2.5-flash"
+    private const val MODEL = "gemini-3.5-flash-lite"
 
     suspend fun ask(
         apiKey: String,
