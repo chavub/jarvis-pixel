@@ -1,15 +1,30 @@
 package com.jarvis.pixel
 
+import android.Manifest
+import android.app.role.RoleManager
 import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
 import android.media.AudioManager
 import android.os.Bundle
+import android.provider.Settings
+import android.speech.RecognitionListener
+import android.speech.RecognizerIntent
+import android.speech.SpeechRecognizer
+import android.speech.tts.TextToSpeech
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -25,33 +40,179 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
+import kotlinx.coroutines.launch
+import java.util.Locale
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        setContent {
-            JarvisHomeScreen()
-        }
+        setContent { JarvisAssistantScreen() }
     }
 }
 
 @Composable
-fun JarvisHomeScreen() {
+fun JarvisAssistantScreen() {
     val context = LocalContext.current
-    val audioManager = remember {
-        context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
-    }
+    val scope = rememberCoroutineScope()
+    val prefs = remember { context.getSharedPreferences("jarvis_prefs", Context.MODE_PRIVATE) }
+    val audioManager = remember { context.getSystemService(Context.AUDIO_SERVICE) as AudioManager }
+
+    var apiKey by remember { mutableStateOf(prefs.getString("gemini_api_key", "").orEmpty()) }
+    var promptText by remember { mutableStateOf("") }
+    var replyText by remember { mutableStateOf("Listo. Configura tu API Key y activa permisos.") }
+    var statusText by remember { mutableStateOf("EN ESPERA // PIXEL 7 PRO") }
+    var isListening by remember { mutableStateOf(false) }
+    var translateMode by remember { mutableStateOf(false) }
+    var targetLang by remember { mutableStateOf("en-US") }
 
     var mediaVol by remember { mutableFloatStateOf(audioManager.getStreamVolume(AudioManager.STREAM_MUSIC).toFloat()) }
     val maxMedia = remember { audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).toFloat() }
 
-    var ringVol by remember { mutableFloatStateOf(audioManager.getStreamVolume(AudioManager.STREAM_RING).toFloat()) }
-    val maxRing = remember { audioManager.getStreamMaxVolume(AudioManager.STREAM_RING).toFloat() }
+    val tts = remember {
+        var instance: TextToSpeech? = null
+        instance = TextToSpeech(context) { status ->
+            if (status == TextToSpeech.SUCCESS) {
+                instance?.language = Locale("es", "MX")
+                instance?.setPitch(0.92f)
+                instance?.setSpeechRate(1.03f)
+            }
+        }
+        instance
+    }
 
-    var alarmVol by remember { mutableFloatStateOf(audioManager.getStreamVolume(AudioManager.STREAM_ALARM).toFloat()) }
-    val maxAlarm = remember { audioManager.getStreamMaxVolume(AudioManager.STREAM_ALARM).toFloat() }
+    DisposableEffect(Unit) {
+        onDispose {
+            tts?.stop()
+            tts?.shutdown()
+        }
+    }
 
-    var statusText by remember { mutableStateOf("SISTEMA EN LÍNEA // PIXEL 7 PRO") }
+    fun speak(text: String) {
+        tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "jarvis_utt")
+    }
+
+    fun runCommandOrAi(input: String) {
+        val trimmed = input.trim()
+        if (trimmed.isEmpty()) return
+        val lower = trimmed.lowercase()
+
+        // Comandos locales rápidos
+        when {
+            lower.contains("silencia") || lower.contains("mute") -> {
+                audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, 0, 0)
+                mediaVol = 0f
+                val msg = "Multimedia silenciado."
+                replyText = msg
+                speak(msg)
+                return
+            }
+            lower.contains("volumen al 50") || lower.contains("mitad de volumen") -> {
+                val half = (maxMedia * 0.5f).toInt()
+                audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, half, 0)
+                mediaVol = half.toFloat()
+                val msg = "Volumen multimedia al 50 por ciento."
+                replyText = msg
+                speak(msg)
+                return
+            }
+            lower.startsWith("responde ") -> {
+                val key = MessageStore.latestSenderKey
+                val body = trimmed.removePrefix("responde ").removePrefix("Responde ").trim()
+                val ok = key != null && MessageStore.sendReply(key, body)
+                val msg = if (ok) "Respuesta enviada." else "No encontré una notificación respondible reciente."
+                replyText = msg
+                speak(msg)
+                return
+            }
+            lower.contains("lee mensajes") || lower.contains("último mensaje") -> {
+                val msgData = MessageStore.latestSenderKey?.let { MessageStore.lastMessages[it] }
+                val msg = if (msgData != null) {
+                    "Último mensaje de ${msgData.sender}: ${msgData.text}"
+                } else {
+                    "Aún no he recibido mensajes."
+                }
+                replyText = msg
+                speak(msg)
+                return
+            }
+        }
+
+        statusText = "PROCESANDO..."
+        scope.launch {
+            val systemPrompt = if (translateMode) {
+                "Eres JARVIS. Traduce en tiempo real lo que diga el usuario al idioma $targetLang. Responde solo la traducción clara y natural."
+            } else {
+                "Eres JARVIS, un asistente personal directo, breve y útil. Responde en español."
+            }
+            val res = GeminiClient.ask(apiKey, systemPrompt, trimmed)
+            res.onSuccess { out ->
+                replyText = out
+                statusText = "LISTO"
+                speak(out)
+            }.onFailure { err ->
+                replyText = "Error: ${err.message}"
+                statusText = "ERROR DE RED/API"
+            }
+        }
+    }
+
+    val micPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (!granted) {
+            statusText = "PERMISO DE MICRÓFONO DENEGADO"
+        }
+    }
+
+    val callRoleLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) {
+        statusText = "ROL DE LLAMADAS ACTUALIZADO"
+    }
+
+    fun startVoiceRecognition() {
+        val hasPerm = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
+            PackageManager.PERMISSION_GRANTED
+        if (!hasPerm) {
+            micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+            return
+        }
+        if (!SpeechRecognizer.isRecognitionAvailable(context)) {
+            statusText = "STT NO DISPONIBLE"
+            return
+        }
+        val recognizer = SpeechRecognizer.createSpeechRecognizer(context)
+        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE, if (translateMode) "es-MX" else Locale.getDefault().toLanguageTag())
+        }
+        recognizer.setRecognitionListener(object : RecognitionListener {
+            override fun onReadyForSpeech(params: Bundle?) {
+                isListening = true
+                statusText = "ESCUCHANDO..."
+            }
+            override fun onResults(results: Bundle?) {
+                isListening = false
+                val text = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull().orEmpty()
+                promptText = text
+                runCommandOrAi(text)
+                recognizer.destroy()
+            }
+            override fun onError(error: Int) {
+                isListening = false
+                statusText = "ERROR VOZ ($error)"
+                recognizer.destroy()
+            }
+            override fun onBeginningOfSpeech() {}
+            override fun onRmsChanged(rmsdB: Float) {}
+            override fun onBufferReceived(buffer: ByteArray?) {}
+            override fun onEndOfSpeech() {}
+            override fun onPartialResults(partialResults: Bundle?) {}
+            override fun onEvent(eventType: Int, params: Bundle?) {}
+        })
+        recognizer.startListening(intent)
+    }
 
     val cyan = Color(0xFF00E5FF)
     val darkBg = Color(0xFF040914)
@@ -60,11 +221,10 @@ fun JarvisHomeScreen() {
         modifier = Modifier
             .fillMaxSize()
             .background(Brush.verticalGradient(listOf(darkBg, Color(0xFF071626), darkBg)))
-            .padding(20.dp),
+            .verticalScroll(rememberScrollState())
+            .padding(18.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        Spacer(modifier = Modifier.height(16.dp))
-
         Text(
             text = "J.A.R.V.I.S.",
             color = cyan,
@@ -73,229 +233,151 @@ fun JarvisHomeScreen() {
             letterSpacing = 6.sp,
             fontFamily = FontFamily.Monospace
         )
+        Text(text = statusText, color = cyan.copy(alpha = 0.75f), fontSize = 11.sp, fontFamily = FontFamily.Monospace)
 
-        Text(
-            text = statusText,
-            color = cyan.copy(alpha = 0.7f),
-            fontSize = 11.sp,
-            letterSpacing = 2.sp,
-            fontFamily = FontFamily.Monospace
-        )
+        Spacer(modifier = Modifier.height(14.dp))
+        JarvisCoreRing(modifier = Modifier.size(160.dp), color = cyan, active = isListening)
+        Spacer(modifier = Modifier.height(12.dp))
 
-        Spacer(modifier = Modifier.height(24.dp))
+        // Botón principal de micrófono
+        FilledTonalButton(
+            onClick = { startVoiceRecognition() },
+            colors = ButtonDefaults.filledTonalButtonColors(containerColor = Color(0xFF0E334B))
+        ) {
+            Icon(Icons.Default.Mic, contentDescription = null, tint = cyan)
+            Spacer(modifier = Modifier.width(8.dp))
+            Text(if (isListening) "ESCUCHANDO..." else "HABLAR CON JARVIS", color = cyan)
+        }
 
-        // Núcleo animado tipo JARVIS
-        JarvisArcCore(modifier = Modifier.size(220.dp), primaryColor = cyan)
+        Spacer(modifier = Modifier.height(12.dp))
 
-        Spacer(modifier = Modifier.height(28.dp))
-
-        // Panel de control de audio
+        // Respuesta actual
         Surface(
-            color = Color(0xFF0A1D2F).copy(alpha = 0.85f),
-            shape = RoundedCornerShape(16.dp),
+            color = Color(0xFF0A1D2F),
+            shape = RoundedCornerShape(14.dp),
             modifier = Modifier.fillMaxWidth()
         ) {
-            Column(modifier = Modifier.padding(18.dp)) {
-                Text(
-                    text = "CONTROL DE AUDIO",
-                    color = cyan,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Bold,
-                    letterSpacing = 2.sp,
-                    fontFamily = FontFamily.Monospace
-                )
-
-                Spacer(modifier = Modifier.height(14.dp))
-
-                VolumeSliderRow(
-                    label = "MULTIMEDIA",
-                    value = mediaVol,
-                    max = maxMedia,
-                    color = cyan,
-                    onChange = { newVal ->
-                        mediaVol = newVal
-                        audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, newVal.toInt(), 0)
-                        statusText = "MULTIMEDIA: ${(newVal / maxMedia * 100).toInt()}%"
-                    }
-                )
-
-                VolumeSliderRow(
-                    label = "TIMBRE",
-                    value = ringVol,
-                    max = maxRing,
-                    color = cyan,
-                    onChange = { newVal ->
-                        ringVol = newVal
-                        audioManager.setStreamVolume(AudioManager.STREAM_RING, newVal.toInt(), 0)
-                        statusText = "TIMBRE: ${(newVal / maxRing * 100).toInt()}%"
-                    }
-                )
-
-                VolumeSliderRow(
-                    label = "ALARMAS",
-                    value = alarmVol,
-                    max = maxAlarm,
-                    color = cyan,
-                    onChange = { newVal ->
-                        alarmVol = newVal
-                        audioManager.setStreamVolume(AudioManager.STREAM_ALARM, newVal.toInt(), 0)
-                        statusText = "ALARMAS: ${(newVal / maxAlarm * 100).toInt()}%"
-                    }
-                )
-
-                Spacer(modifier = Modifier.height(12.dp))
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Button(
-                        onClick = {
-                            audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, 0, 0)
-                            mediaVol = 0f
-                            statusText = "AUDIO MULTIMEDIA SILENCIADO"
-                        },
-                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF10324A)),
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Text("SILENCIAR", color = cyan, fontSize = 12.sp, fontFamily = FontFamily.Monospace)
-                    }
-
-                    Button(
-                        onClick = {
-                            val half = (maxMedia * 0.5f).toInt()
-                            audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, half, 0)
-                            mediaVol = half.toFloat()
-                            statusText = "MULTIMEDIA AL 50%"
-                        },
-                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF10324A)),
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Text("50%", color = cyan, fontSize = 12.sp, fontFamily = FontFamily.Monospace)
-                    }
-                }
-            }
+            Text(
+                text = replyText,
+                color = Color.White,
+                fontSize = 14.sp,
+                modifier = Modifier.padding(14.dp)
+            )
         }
-    }
-}
 
-@Composable
-fun VolumeSliderRow(
-    label: String,
-    value: Float,
-    max: Float,
-    color: Color,
-    onChange: (Float) -> Unit
-) {
-    Column(modifier = Modifier.fillMaxWidth()) {
+        Spacer(modifier = Modifier.height(10.dp))
+
+        // Entrada manual + enviar
+        OutlinedTextField(
+            value = promptText,
+            onValueChange = { promptText = it },
+            label = { Text("Orden o pregunta", color = cyan.copy(alpha = 0.8f)) },
+            modifier = Modifier.fillMaxWidth(),
+            singleLine = false
+        )
+        Spacer(modifier = Modifier.height(8.dp))
+        Button(
+            onClick = { runCommandOrAi(promptText) },
+            colors = ButtonDefaults.buttonColors(containerColor = cyan),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text("ENVIAR", color = darkBg, fontWeight = FontWeight.Bold)
+        }
+
+        Spacer(modifier = Modifier.height(12.dp))
+
+        // Traductor rápido
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            Text(text = label, color = Color.White.copy(alpha = 0.85f), fontSize = 12.sp, fontFamily = FontFamily.Monospace)
-            Text(
-                text = "${(value / max * 100).toInt()}%",
-                color = color,
-                fontSize = 12.sp,
-                fontFamily = FontFamily.Monospace
-            )
+            Text("Modo traductor ($targetLang)", color = Color.White, fontSize = 13.sp)
+            Switch(checked = translateMode, onCheckedChange = { translateMode = it })
         }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            listOf("en-US", "ja-JP", "fr-FR", "es-MX").forEach { lang ->
+                FilterChip(
+                    selected = targetLang == lang,
+                    onClick = { targetLang = lang },
+                    label = { Text(lang, fontSize = 11.sp) }
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.height(12.dp))
+
+        // Volumen multimedia
+        Text("Volumen multimedia: ${(mediaVol / maxMedia * 100).toInt()}%", color = cyan, fontSize = 12.sp)
         Slider(
-            value = value,
-            onValueChange = onChange,
-            valueRange = 0f..max,
-            colors = SliderDefaults.colors(
-                thumbColor = color,
-                activeTrackColor = color,
-                inactiveTrackColor = color.copy(alpha = 0.2f)
-            )
+            value = mediaVol,
+            onValueChange = {
+                mediaVol = it
+                audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, it.toInt(), 0)
+            },
+            valueRange = 0f..maxMedia
+        )
+
+        Spacer(modifier = Modifier.height(10.dp))
+
+        // Permisos del sistema
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(
+                onClick = { context.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) },
+                modifier = Modifier.weight(1f)
+            ) {
+                Text("Notificaciones", color = cyan, fontSize = 11.sp)
+            }
+            OutlinedButton(
+                onClick = {
+                    val roleManager = context.getSystemService(RoleManager::class.java)
+                    if (roleManager?.isRoleAvailable(RoleManager.ROLE_CALL_SCREENING) == true) {
+                        callRoleLauncher.launch(roleManager.createRequestRoleIntent(RoleManager.ROLE_CALL_SCREENING))
+                    }
+                },
+                modifier = Modifier.weight(1f)
+            ) {
+                Text("Filtro spam", color = cyan, fontSize = 11.sp)
+            }
+        }
+
+        Spacer(modifier = Modifier.height(14.dp))
+
+        // API Key de Gemini
+        OutlinedTextField(
+            value = apiKey,
+            onValueChange = {
+                apiKey = it
+                prefs.edit().putString("gemini_api_key", it).apply()
+            },
+            label = { Text("Gemini API Key", color = cyan.copy(alpha = 0.8f)) },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth()
         )
     }
 }
 
 @Composable
-fun JarvisArcCore(modifier: Modifier = Modifier, primaryColor: Color) {
-    val infiniteTransition = rememberInfiniteTransition(label = "jarvis")
-
-    val rotationOuter by infiniteTransition.animateFloat(
+fun JarvisCoreRing(modifier: Modifier = Modifier, color: Color, active: Boolean) {
+    val transition = rememberInfiniteTransition(label = "core")
+    val angle by transition.animateFloat(
         initialValue = 0f,
         targetValue = 360f,
-        animationSpec = infiniteRepeatable(tween(9000, easing = LinearEasing)),
-        label = "outer"
+        animationSpec = infiniteRepeatable(tween(if (active) 2200 else 8000, easing = LinearEasing)),
+        label = "angle"
     )
-
-    val rotationInner by infiniteTransition.animateFloat(
-        initialValue = 360f,
-        targetValue = 0f,
-        animationSpec = infiniteRepeatable(tween(6000, easing = LinearEasing)),
-        label = "inner"
-    )
-
-    val pulse by infiniteTransition.animateFloat(
-        initialValue = 0.88f,
-        targetValue = 1.05f,
-        animationSpec = infiniteRepeatable(
-            tween(1600, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "pulse"
-    )
-
     Canvas(modifier = modifier) {
-        val center = Offset(size.width / 2, size.height / 2)
-        val radius = size.minDimension / 2
-
-        // Anillo exterior segmentado
+        val r = size.minDimension / 2f
+        val c = Offset(size.width / 2f, size.height / 2f)
         drawArc(
-            color = primaryColor.copy(alpha = 0.85f),
-            startAngle = rotationOuter,
-            sweepAngle = 110f,
+            color = color,
+            startAngle = angle,
+            sweepAngle = 140f,
             useCenter = false,
-            topLeft = Offset(center.x - radius, center.y - radius),
-            size = Size(radius * 2, radius * 2),
-            style = Stroke(width = 6f, cap = StrokeCap.Round)
+            topLeft = Offset(c.x - r, c.y - r),
+            size = Size(r * 2f, r * 2f),
+            style = Stroke(width = 7f, cap = StrokeCap.Round)
         )
-        drawArc(
-            color = primaryColor.copy(alpha = 0.5f),
-            startAngle = rotationOuter + 180f,
-            sweepAngle = 120f,
-            useCenter = false,
-            topLeft = Offset(center.x - radius, center.y - radius),
-            size = Size(radius * 2, radius * 2),
-            style = Stroke(width = 4f, cap = StrokeCap.Round)
-        )
-
-        // Anillo medio girando al revés
-        val midR = radius * 0.75f
-        drawArc(
-            color = primaryColor.copy(alpha = 0.9f),
-            startAngle = rotationInner,
-            sweepAngle = 90f,
-            useCenter = false,
-            topLeft = Offset(center.x - midR, center.y - midR),
-            size = Size(midR * 2, midR * 2),
-            style = Stroke(width = 8f, cap = StrokeCap.Round)
-        )
-        drawArc(
-            color = primaryColor.copy(alpha = 0.45f),
-            startAngle = rotationInner + 140f,
-            sweepAngle = 150f,
-            useCenter = false,
-            topLeft = Offset(center.x - midR, center.y - midR),
-            size = Size(midR * 2, midR * 2),
-            style = Stroke(width = 5f, cap = StrokeCap.Round)
-        )
-
-        // Núcleo central pulsante
-        drawCircle(
-            color = primaryColor.copy(alpha = 0.25f),
-            radius = radius * 0.48f * pulse,
-            center = center
-        )
-        drawCircle(
-            color = primaryColor,
-            radius = radius * 0.24f * pulse,
-            center = center
-        )
+        drawCircle(color = color.copy(alpha = if (active) 0.45f else 0.2f), radius = r * 0.4f, center = c)
     }
 }
