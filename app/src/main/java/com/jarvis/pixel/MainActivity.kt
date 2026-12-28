@@ -113,6 +113,7 @@ fun JarvisAssistantScreen() {
 
     fun runCommandOrAi(input: String) {
         val trimmed = input.trim()
+       GeminiClient.askWithImage(apiKey, systemPrompt, trimmed, lastPhotoBase64)
         OutlinedButton(
     onClick = {
         val ok = ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
