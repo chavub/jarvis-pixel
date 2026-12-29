@@ -1925,8 +1925,69 @@ fun JarvisAssistantScreen() {
             )
         )
         Spacer(modifier = Modifier.height(8.dp))
+        Button(
+            onClick = {
+                val connectivity = context.getSystemService(
+                    Context.CONNECTIVITY_SERVICE
+                ) as? ConnectivityManager
+                val caps = connectivity?.getNetworkCapabilities(
+                    connectivity.activeNetwork
+                )
+                val onWifi = caps?.hasTransport(
+                    NetworkCapabilities.TRANSPORT_WIFI
+                ) == true
+                if (!onWifi) {
+                    ollamaStatus = "Estás en datos móviles, no en Wi-Fi. " +
+                        "Conéctate al Wi-Fi de tu casa, el mismo de la computadora, " +
+                        "y vuelve a buscar."
+                    speak("Conéctate primero al Wi-Fi de tu casa.")
+                    return@Button
+                }
+                ollamaStatus = "Buscando tu computadora en la red Wi-Fi..."
+                scope.launch {
+                    val found = OllamaClient.discoverBridge()
+                    if (found != null) {
+                        ollamaUrl = found
+                        hybridOllama = true
+                        saveOllamaSettings()
+                        ollamaStatus = "Encontré tu computadora en $found. " +
+                            "Ahora toca PROBAR CONEXIÓN."
+                        speak("Encontré tu computadora. Ya quedó configurada.")
+                    } else {
+                        ollamaStatus = "No encontré el puente en tu red. Revisa que " +
+                            "la PC esté encendida, en el mismo Wi-Fi y que hayas " +
+                            "corrido el instalador de JARVIS Bridge en Ubuntu."
+                    }
+                }
+            },
+            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFFF7A00)),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text(
+                "BUSCAR MI PC EN LA RED",
+                color = Color(0xFF1A0D00),
+                fontWeight = FontWeight.Bold
+            )
+        }
+        Spacer(modifier = Modifier.height(8.dp))
         OutlinedButton(
             onClick = {
+                val connectivity = context.getSystemService(
+                    Context.CONNECTIVITY_SERVICE
+                ) as? ConnectivityManager
+                val caps = connectivity?.getNetworkCapabilities(
+                    connectivity.activeNetwork
+                )
+                val onWifi = caps?.hasTransport(
+                    NetworkCapabilities.TRANSPORT_WIFI
+                ) == true
+                if (!onWifi) {
+                    ollamaStatus = "Estás en datos móviles (LTE), no en el Wi-Fi " +
+                        "de tu casa. Así el teléfono no puede ver a tu computadora. " +
+                        "Conéctate al mismo Wi-Fi de la PC y prueba otra vez."
+                    speak("Estás en datos móviles. Conéctate al Wi-Fi de tu casa.")
+                    return@OutlinedButton
+                }
                 ollamaStatus = "Probando conexión con tu computadora..."
                 scope.launch {
                     OllamaClient.testConnection(ollamaUrl)

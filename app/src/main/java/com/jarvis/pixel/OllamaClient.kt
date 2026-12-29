@@ -1,6 +1,8 @@
 package com.jarvis.pixel
 
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -276,6 +278,55 @@ object OllamaClient {
             }
         } catch (e: Exception) {
             Result.failure(e)
+        }
+    }
+
+    /**
+     * Busca JARVIS Bridge en la red Wi-Fi local: prueba el puerto 8765
+     * en las direcciones de la subred del teléfono y confirma con
+     * /api/health. Devuelve la URL lista para guardar, o null.
+     */
+    suspend fun discoverBridge(): String? = withContext(Dispatchers.IO) {
+        val localIp = try {
+            java.net.NetworkInterface.getNetworkInterfaces().toList()
+                .filter { it.isUp && !it.isLoopback }
+                .flatMap { it.inetAddresses.toList() }
+                .firstOrNull {
+                    it is java.net.Inet4Address && it.isSiteLocalAddress
+                }?.hostAddress
+        } catch (_: Exception) {
+            null
+        } ?: return@withContext null
+
+        val prefix = localIp.substringBeforeLast('.')
+        val semaphore = kotlinx.coroutines.sync.Semaphore(40)
+        kotlinx.coroutines.coroutineScope {
+            val jobs = (1..254).map { host ->
+                async {
+                    semaphore.withPermit {
+                        val candidate = "$prefix.$host"
+                        if (candidate == localIp) return@withPermit null
+                        try {
+                            val conn = (URL("http://$candidate:8765/api/health")
+                                .openConnection() as HttpURLConnection).apply {
+                                requestMethod = "GET"
+                                connectTimeout = 350
+                                readTimeout = 600
+                            }
+                            if (conn.responseCode in 200..299) {
+                                val raw = conn.inputStream
+                                    .bufferedReader(Charsets.UTF_8).readText()
+                                if (JSONObject(raw).optString("bridge") == "jarvis-bridge") {
+                                    return@withPermit "http://$candidate:8765"
+                                }
+                            }
+                        } catch (_: Exception) {
+                        }
+                        null
+                    }
+                }
+            }
+            jobs.mapNotNull { it.await() }.firstOrNull()
         }
     }
 }
