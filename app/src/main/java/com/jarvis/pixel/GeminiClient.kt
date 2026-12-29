@@ -22,7 +22,8 @@ object GeminiClient {
         apiKey: String,
         systemPrompt: String,
         userPrompt: String,
-        imageBase64: String?
+        imageBase64: String?,
+        useGoogleSearch: Boolean = false
     ): Result<String> = withContext(Dispatchers.IO) {
         if (apiKey.isBlank()) {
             return@withContext Result.failure(IllegalArgumentException("Falta tu API Key de Gemini"))
@@ -69,6 +70,20 @@ object GeminiClient {
                             .put("parts", parts)
                     )
                 )
+                if (useGoogleSearch) {
+                    // Información en tiempo real: Gemini consulta la Búsqueda
+                    // de Google antes de responder (grounding).
+                    put(
+                        "tools",
+                        JSONArray().put(JSONObject().put("google_search", JSONObject()))
+                    )
+                }
+                put(
+                    "generationConfig",
+                    JSONObject()
+                        .put("temperature", 0.7)
+                        .put("maxOutputTokens", 1024)
+                )
             }
 
             OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { writer ->
@@ -85,14 +100,20 @@ object GeminiClient {
                 return@withContext Result.failure(RuntimeException("HTTP $code: $raw"))
             }
 
-            val text = JSONObject(raw)
+            // Con búsqueda en tiempo real la respuesta puede venir en
+            // varias partes de texto: se unen todas.
+            val partsArray = JSONObject(raw)
                 .optJSONArray("candidates")
                 ?.optJSONObject(0)
                 ?.optJSONObject("content")
                 ?.optJSONArray("parts")
-                ?.optJSONObject(0)
-                ?.optString("text")
-                .orEmpty()
+            val text = buildString {
+                if (partsArray != null) {
+                    for (i in 0 until partsArray.length()) {
+                        append(partsArray.optJSONObject(i)?.optString("text").orEmpty())
+                    }
+                }
+            }.trim()
 
             Result.success(text.ifBlank { "Sin respuesta de texto." })
         } catch (e: Exception) {

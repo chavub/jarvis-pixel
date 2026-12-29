@@ -5,15 +5,22 @@ import android.app.role.RoleManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.location.Geocoder
+import android.location.Location
+import android.location.LocationManager
 import android.media.AudioManager
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
+import android.net.Uri
+import android.os.Build
 import android.os.Bundle
+import android.os.CancellationSignal
 import android.provider.Settings
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -81,7 +88,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.util.Locale
 
 class MainActivity : ComponentActivity() {
@@ -123,22 +133,91 @@ fun JarvisAssistantScreen() {
     var lastPhotoBase64 by remember { mutableStateOf<String?>(null) }
     var lastPhotoBitmap by remember { mutableStateOf<android.graphics.Bitmap?>(null) }
     var pendingPhotoAnalysis by remember { mutableStateOf(false) }
+    var jarvisVoiceMode by remember {
+        mutableStateOf(prefs.getBoolean("jarvis_voice", true))
+    }
+    var continuousConversation by remember {
+        mutableStateOf(prefs.getBoolean("continuous_conversation", false))
+    }
+    var pendingListen by remember { mutableStateOf(false) }
+    var locationInfoText by remember { mutableStateOf("") }
+    var weatherInfoText by remember { mutableStateOf("") }
+    var lastLatitude by remember { mutableStateOf<Double?>(null) }
+    var lastLongitude by remember { mutableStateOf<Double?>(null) }
+    var pendingLocationAction by remember { mutableStateOf("both") }
 
     var mediaVol by remember {
         mutableFloatStateOf(audioManager.getStreamVolume(AudioManager.STREAM_MUSIC).toFloat())
     }
     val maxMedia = remember { audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).toFloat() }
 
+    // Voz estilo J.A.R.V.I.S.: acento británico, tono grave y ritmo pausado.
+    // No es la voz del actor de la película (eso no se puede copiar), pero
+    // es la aproximación más cercana con las voces del teléfono.
+    fun applyJarvisVoice(engine: TextToSpeech?) {
+        engine ?: return
+        try {
+            if (jarvisVoiceMode) {
+                val britishVoices = engine.voices.orEmpty().filter {
+                    it.locale.language == "en" && it.locale.country == "GB"
+                }
+                val preferred = britishVoices.maxByOrNull { voice ->
+                    var score = voice.quality
+                    val name = voice.name.lowercase()
+                    if (name.contains("male") || name.contains("-gbb") || name.contains("-gbd")) {
+                        score += 1000
+                    }
+                    if (voice.isNetworkConnectionRequired) score += 100
+                    score
+                }
+                if (preferred != null) {
+                    engine.voice = preferred
+                } else {
+                    engine.language = Locale.UK
+                }
+                engine.setPitch(0.82f)
+                engine.setSpeechRate(0.96f)
+            } else {
+                val spanishVoice = engine.voices.orEmpty().firstOrNull {
+                    it.locale.language == "es" && it.locale.country == "MX"
+                } ?: engine.voices.orEmpty().firstOrNull { it.locale.language == "es" }
+                if (spanishVoice != null) {
+                    engine.voice = spanishVoice
+                } else {
+                    engine.language = Locale("es", "MX")
+                }
+                engine.setPitch(0.95f)
+                engine.setSpeechRate(1.02f)
+            }
+        } catch (_: Exception) {
+            // Si el motor de voz no acepta la voz elegida, se queda la actual.
+        }
+    }
+
     val tts = remember {
         var instance: TextToSpeech? = null
         instance = TextToSpeech(context) { status ->
             if (status == TextToSpeech.SUCCESS) {
-                instance?.language = Locale("es", "MX")
-                instance?.setPitch(0.92f)
-                instance?.setSpeechRate(1.03f)
+                applyJarvisVoice(instance)
+                instance?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                    override fun onStart(utteranceId: String?) {}
+                    override fun onDone(utteranceId: String?) {
+                        // Conversación fluida: al terminar de hablar, escucha otra vez.
+                        if (continuousConversation) {
+                            pendingListen = true
+                        }
+                    }
+
+                    @Deprecated("Deprecated in Java")
+                    override fun onError(utteranceId: String?) {}
+                })
             }
         }
         instance
+    }
+
+    LaunchedEffect(jarvisVoiceMode) {
+        applyJarvisVoice(tts)
     }
 
     DisposableEffect(Unit) {
@@ -199,6 +278,189 @@ fun JarvisAssistantScreen() {
         statusText = "ROL DE LLAMADAS ACTUALIZADO"
     }
 
+    // --- Ubicación y clima en tiempo real ---
+    fun hasLocationPermission(): Boolean =
+        ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) ==
+            PackageManager.PERMISSION_GRANTED ||
+            ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) ==
+            PackageManager.PERMISSION_GRANTED
+
+    fun handleLocation(location: Location, action: String) {
+        lastLatitude = location.latitude
+        lastLongitude = location.longitude
+        scope.launch {
+            val place = withContext(Dispatchers.IO) {
+                try {
+                    @Suppress("DEPRECATION")
+                    val addresses = Geocoder(context, Locale("es", "MX"))
+                        .getFromLocation(location.latitude, location.longitude, 1)
+                    val address = addresses?.firstOrNull()
+                    listOfNotNull(
+                        address?.subLocality,
+                        address?.locality,
+                        address?.adminArea
+                    ).distinct().joinToString(", ").ifBlank {
+                        address?.getAddressLine(0).orEmpty()
+                    }
+                } catch (_: Exception) {
+                    ""
+                }
+            }
+            val coords = String.format(
+                Locale.US, "%.5f, %.5f", location.latitude, location.longitude
+            )
+            locationInfoText = if (place.isNotBlank()) {
+                "Ubicación: $place ($coords)"
+            } else {
+                "Ubicación: $coords"
+            }
+
+            var weatherSummary = ""
+            if (action == "weather" || action == "both") {
+                statusText = "CONSULTANDO CLIMA..."
+                val weather = WeatherClient.currentSummary(location.latitude, location.longitude)
+                weather.onSuccess { summary ->
+                    weatherSummary = summary
+                    weatherInfoText = summary
+                }.onFailure { err ->
+                    weatherSummary = "No pude consultar el clima: ${err.message}"
+                    weatherInfoText = weatherSummary
+                }
+            }
+
+            val msg = when (action) {
+                "location" -> if (place.isNotBlank()) {
+                    "Se encuentra en $place, señor. Coordenadas: $coords."
+                } else {
+                    "Su ubicación es $coords, señor."
+                }
+                "weather" -> if (place.isNotBlank()) {
+                    "En $place, señor: $weatherSummary"
+                } else {
+                    weatherSummary
+                }
+                else -> buildString {
+                    if (place.isNotBlank()) append("Se encuentra en $place, señor. ")
+                    append(weatherSummary)
+                }
+            }
+            replyText = msg
+            statusText = "LISTO"
+            speak(msg)
+        }
+    }
+
+    fun fetchLocation(action: String) {
+        val locationManager =
+            context.getSystemService(Context.LOCATION_SERVICE) as? LocationManager
+        if (locationManager == null) {
+            replyText = "No pude acceder al servicio de ubicación."
+            return
+        }
+        statusText = "OBTENIENDO UBICACIÓN..."
+        try {
+            val providers = listOf(
+                LocationManager.GPS_PROVIDER,
+                LocationManager.NETWORK_PROVIDER,
+                LocationManager.PASSIVE_PROVIDER
+            )
+            val lastKnown = providers
+                .mapNotNull { provider ->
+                    try {
+                        locationManager.getLastKnownLocation(provider)
+                    } catch (_: Exception) {
+                        null
+                    }
+                }
+                .maxByOrNull { it.time }
+            val isFresh = lastKnown != null &&
+                System.currentTimeMillis() - lastKnown.time < 10 * 60 * 1000
+            if (isFresh && lastKnown != null) {
+                handleLocation(lastKnown, action)
+                return
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                val provider = if (locationManager.isProviderEnabled(LocationManager.GPS_PROVIDER)) {
+                    LocationManager.GPS_PROVIDER
+                } else {
+                    LocationManager.NETWORK_PROVIDER
+                }
+                locationManager.getCurrentLocation(
+                    provider,
+                    CancellationSignal(),
+                    context.mainExecutor
+                ) { location ->
+                    if (location != null) {
+                        handleLocation(location, action)
+                    } else if (lastKnown != null) {
+                        handleLocation(lastKnown, action)
+                    } else {
+                        statusText = "SIN UBICACIÓN"
+                        replyText = "No pude obtener su ubicación. Active la ubicación del teléfono e inténtelo de nuevo."
+                        speak(replyText)
+                    }
+                }
+            } else if (lastKnown != null) {
+                handleLocation(lastKnown, action)
+            } else {
+                statusText = "SIN UBICACIÓN"
+                replyText = "No pude obtener su ubicación. Active la ubicación del teléfono e inténtelo de nuevo."
+                speak(replyText)
+            }
+        } catch (e: SecurityException) {
+            statusText = "PERMISO DE UBICACIÓN DENEGADO"
+            replyText = "Necesito permiso de ubicación para darle el clima y decirle dónde está."
+        } catch (e: Exception) {
+            statusText = "ERROR DE UBICACIÓN"
+            replyText = "No pude obtener su ubicación: ${e.message}"
+        }
+    }
+
+    val locationPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { grants ->
+        if (grants.values.any { it }) {
+            fetchLocation(pendingLocationAction)
+        } else {
+            statusText = "PERMISO DE UBICACIÓN DENEGADO"
+            replyText = "Sin permiso de ubicación no puedo darle el clima de su zona ni decirle dónde está, señor."
+            speak(replyText)
+        }
+    }
+
+    fun requestLocationAndWeather(action: String) {
+        pendingLocationAction = action
+        if (hasLocationPermission()) {
+            fetchLocation(action)
+        } else {
+            locationPermissionLauncher.launch(
+                arrayOf(
+                    Manifest.permission.ACCESS_FINE_LOCATION,
+                    Manifest.permission.ACCESS_COARSE_LOCATION
+                )
+            )
+        }
+    }
+
+    fun openMapsSearch(query: String) {
+        val lat = lastLatitude
+        val lon = lastLongitude
+        val uri = if (lat != null && lon != null) {
+            Uri.parse("geo:$lat,$lon?q=${Uri.encode(query)}")
+        } else {
+            Uri.parse("geo:0,0?q=${Uri.encode(query)}")
+        }
+        try {
+            context.startActivity(Intent(Intent.ACTION_VIEW, uri))
+            val msg = "Abriendo en Maps: $query, señor."
+            replyText = msg
+            statusText = "MAPS"
+            speak(msg)
+        } catch (e: Exception) {
+            replyText = "No pude abrir Maps: ${e.message}"
+        }
+    }
+
     fun runCommandOrAi(input: String) {
         val trimmed = input.trim()
         if (trimmed.isEmpty()) return
@@ -243,6 +505,32 @@ fun JarvisAssistantScreen() {
                 speak(msg)
                 return
             }
+            lower.contains("dónde estoy") || lower.contains("donde estoy") ||
+                lower.contains("mi ubicación") || lower.contains("mi ubicacion") -> {
+                requestLocationAndWeather("location")
+                return
+            }
+            lower.contains("clima") || lower.contains("temperatura") ||
+                lower.contains("va a llover") || lower.contains("qué tiempo hace") ||
+                lower.contains("que tiempo hace") || lower.contains("pronóstico") ||
+                lower.contains("pronostico") -> {
+                requestLocationAndWeather("weather")
+                return
+            }
+            (lower.startsWith("busca ") || lower.startsWith("encuentra ") ||
+                lower.contains("cerca de mí") || lower.contains("cerca de mi") ||
+                lower.contains("dónde hay") || lower.contains("donde hay")) &&
+                !lower.contains("internet") && !lower.contains("noticia") -> {
+                val query = when {
+                    lower.startsWith("busca ") -> trimmed.drop("busca ".length)
+                    lower.startsWith("encuentra ") -> trimmed.drop("encuentra ".length)
+                    else -> trimmed
+                }.trim()
+                if (query.isNotEmpty()) {
+                    openMapsSearch(query)
+                    return
+                }
+            }
             lower.contains("abre la cámara") || lower.contains("abre la camara") ||
                 lower.contains("ver con cámara") || lower.contains("ver con camara") -> {
                 openCamera()
@@ -276,12 +564,41 @@ fun JarvisAssistantScreen() {
             trimmed
         }
         scope.launch {
+            val now = java.text.SimpleDateFormat(
+                "EEEE d 'de' MMMM 'de' yyyy, HH:mm", Locale("es", "MX")
+            ).format(java.util.Date())
+            val locationContext = if (locationInfoText.isNotBlank()) {
+                " ${locationInfoText}."
+            } else {
+                ""
+            }
             val systemPrompt = if (translateMode) {
                 "Eres JARVIS. Traduce en tiempo real lo que diga el usuario al idioma $targetLang. Responde solo la traducción clara y natural."
             } else {
-                "Eres JARVIS, un asistente personal directo, breve y útil. Responde en español."
+                "Eres J.A.R.V.I.S., el asistente de Iron Man: sereno, preciso, " +
+                    "con un toque de ingenio seco. Dirígete al usuario como «señor» de vez en cuando. " +
+                    "Responde en español, breve y claro, pensado para escucharse en voz alta: " +
+                    "sin listas largas ni URLs. Fecha y hora actuales: $now.$locationContext " +
+                    "Si la pregunta requiere datos actuales (noticias, precios, horarios, " +
+                    "tráfico, eventos), usa la búsqueda en internet y responde con el dato " +
+                    "más reciente, mencionando la fuente por su nombre solo si importa."
             }
-            val res = GeminiClient.askWithImage(apiKey, systemPrompt, aiPrompt, photo)
+            // Búsqueda en tiempo real para preguntas de datos actuales.
+            val realtimeKeywords = listOf(
+                "hoy", "ahora", "noticia", "precio", "dólar", "dolar", "tipo de cambio",
+                "partido", "marcador", "tráfico", "trafico", "abierto", "horario",
+                "cerca", "restaurante", "evento", "concierto", "cartelera", "vuelo",
+                "quién ganó", "quien gano", "elecciones", "bolsa", "bitcoin",
+                "gasolina", "actual", "última hora", "ultima hora"
+            )
+            val useSearch = !translateMode && photo == null &&
+                realtimeKeywords.any { lower.contains(it) }
+            if (useSearch) {
+                statusText = "BUSCANDO EN INTERNET..."
+            }
+            val res = GeminiClient.askWithImage(
+                apiKey, systemPrompt, aiPrompt, photo, useGoogleSearch = useSearch
+            )
             // La foto ya se usó; no la reenviamos en cada pregunta siguiente.
             lastPhotoBase64 = null
             res.onSuccess { out ->
@@ -321,6 +638,9 @@ fun JarvisAssistantScreen() {
                 RecognizerIntent.EXTRA_LANGUAGE,
                 if (translateMode) "es-MX" else Locale.getDefault().toLanguageTag()
             )
+            // Resultados parciales para una conversación más fluida.
+            putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1200L)
         }
         recognizer.setRecognitionListener(object : RecognitionListener {
             override fun onReadyForSpeech(params: Bundle?) {
@@ -347,10 +667,28 @@ fun JarvisAssistantScreen() {
             override fun onRmsChanged(rmsdB: Float) {}
             override fun onBufferReceived(buffer: ByteArray?) {}
             override fun onEndOfSpeech() {}
-            override fun onPartialResults(partialResults: Bundle?) {}
+            override fun onPartialResults(partialResults: Bundle?) {
+                val partial = partialResults
+                    ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                    ?.firstOrNull().orEmpty()
+                if (partial.isNotBlank()) {
+                    promptText = partial
+                }
+            }
             override fun onEvent(eventType: Int, params: Bundle?) {}
         })
         recognizer.startListening(intent)
+    }
+
+    // Conversación continua: tras hablar JARVIS, vuelve a escuchar solo.
+    LaunchedEffect(pendingListen) {
+        if (pendingListen) {
+            pendingListen = false
+            if (continuousConversation) {
+                delay(450)
+                startVoiceRecognition()
+            }
+        }
     }
 
     val cyan = Color(0xFF00E5FF)
@@ -401,7 +739,10 @@ fun JarvisAssistantScreen() {
 
         // Botón principal de micrófono
         FilledTonalButton(
-            onClick = { startVoiceRecognition() },
+            onClick = {
+                tts?.stop()
+                startVoiceRecognition()
+            },
             colors = ButtonDefaults.filledTonalButtonColors(containerColor = Color(0xFF0E334B))
         ) {
             Icon(Icons.Default.Mic, contentDescription = null, tint = cyan)
@@ -420,6 +761,30 @@ fun JarvisAssistantScreen() {
             color = Color.White.copy(alpha = 0.75f),
             fontSize = 11.sp
         )
+
+        Spacer(modifier = Modifier.height(8.dp))
+
+        // Ubicación y clima en tiempo real
+        OutlinedButton(onClick = { requestLocationAndWeather("both") }) {
+            Text("UBICACIÓN Y CLIMA", color = cyan, fontSize = 12.sp)
+        }
+        if (locationInfoText.isNotBlank() || weatherInfoText.isNotBlank()) {
+            Spacer(modifier = Modifier.height(8.dp))
+            Surface(
+                color = Color(0xFF0A1D2F),
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(12.dp)) {
+                    if (locationInfoText.isNotBlank()) {
+                        Text(locationInfoText, color = cyan, fontSize = 12.sp)
+                    }
+                    if (weatherInfoText.isNotBlank()) {
+                        Text(weatherInfoText, color = Color.White, fontSize = 13.sp)
+                    }
+                }
+            }
+        }
 
         // Miniatura de la última foto capturada
         lastPhotoBitmap?.let { bitmap ->
@@ -492,6 +857,48 @@ fun JarvisAssistantScreen() {
                 )
             }
         }
+
+        Spacer(modifier = Modifier.height(12.dp))
+
+        // Voz estilo JARVIS y conversación continua
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text("Voz JARVIS (acento británico)", color = Color.White, fontSize = 13.sp)
+            Switch(
+                checked = jarvisVoiceMode,
+                onCheckedChange = {
+                    jarvisVoiceMode = it
+                    prefs.edit().putBoolean("jarvis_voice", it).apply()
+                    applyJarvisVoice(tts)
+                    speak(
+                        if (it) "A sus órdenes, señor."
+                        else "Voz normal activada."
+                    )
+                }
+            )
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text("Conversación continua", color = Color.White, fontSize = 13.sp)
+            Switch(
+                checked = continuousConversation,
+                onCheckedChange = {
+                    continuousConversation = it
+                    prefs.edit().putBoolean("continuous_conversation", it).apply()
+                }
+            )
+        }
+        Text(
+            text = "Con conversación continua, JARVIS vuelve a escuchar al terminar de hablar.",
+            color = Color.White.copy(alpha = 0.65f),
+            fontSize = 11.sp
+        )
 
         Spacer(modifier = Modifier.height(12.dp))
 
