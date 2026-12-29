@@ -72,6 +72,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -202,6 +203,36 @@ fun JarvisAssistantScreen() {
         mutableStateOf(prefs.getString("ollama_model", "qwen2.5:1.5b").orEmpty())
     }
     var ollamaStatus by remember { mutableStateOf("") }
+    var showSettings by remember { mutableStateOf(false) }
+
+    // Historial de conversación persistente: JARVIS recuerda el hilo
+    // (como Gemini) para continuar tareas y confirmaciones con "sí".
+    val chatHistory = remember {
+        val list = mutableStateListOf<Pair<String, String>>()
+        try {
+            val arr = org.json.JSONArray(prefs.getString("chat_history", "[]"))
+            for (i in 0 until arr.length()) {
+                val item = arr.getJSONObject(i)
+                list.add(item.getString("role") to item.getString("text"))
+            }
+        } catch (_: Exception) {
+        }
+        list
+    }
+    fun rememberTurn(role: String, text: String) {
+        if (text.isBlank()) return
+        chatHistory.add(role to text.take(1500))
+        while (chatHistory.size > 30) chatHistory.removeAt(0)
+        val arr = org.json.JSONArray()
+        chatHistory.forEach { (r, tx) ->
+            arr.put(org.json.JSONObject().put("role", r).put("text", tx))
+        }
+        prefs.edit().putString("chat_history", arr.toString()).apply()
+    }
+    fun historyTranscript(): String =
+        chatHistory.takeLast(12).joinToString("\n") { (role, text) ->
+            (if (role == "assistant") "JARVIS: " else "José: ") + text
+        }
 
     fun saveOllamaSettings() {
         prefs.edit()
@@ -223,7 +254,11 @@ fun JarvisAssistantScreen() {
         imageBase64: String? = null
     ): Result<String> {
         if (hybridOllama && !useSearch && imageBase64 == null) {
-            val local = OllamaClient.ask(ollamaUrl, ollamaModel, systemPrompt, userPrompt)
+            val local = OllamaClient.ask(
+                ollamaUrl, ollamaModel, systemPrompt,
+                "Historial:\n" + historyTranscript() +
+                    "\nJosé: " + userPrompt
+            )
             if (local.isSuccess) return local
             if (apiKey.isBlank()) {
                 return Result.failure(
@@ -237,7 +272,9 @@ fun JarvisAssistantScreen() {
             // La PC no respondió: respaldo automático con Gemini.
         }
         return GeminiClient.askWithImage(
-            apiKey, systemPrompt, userPrompt, imageBase64, useGoogleSearch = useSearch
+            apiKey, systemPrompt, userPrompt, imageBase64,
+            useGoogleSearch = useSearch,
+            history = chatHistory.toList()
         )
     }
 
@@ -484,6 +521,49 @@ fun JarvisAssistantScreen() {
             }
         } else {
             statusText = "CAPTURA CANCELADA"
+        }
+    }
+
+    // Subir captura de pantalla o imagen de la galería para analizarla.
+    val imagePickerLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.GetContent()
+    ) { uri ->
+        if (uri != null) {
+            try {
+                val input = context.contentResolver.openInputStream(uri)
+                val original = android.graphics.BitmapFactory.decodeStream(input)
+                input?.close()
+                if (original != null) {
+                    val maxSide = 1280
+                    val scale = minOf(
+                        1f,
+                        maxSide.toFloat() / maxOf(original.width, original.height)
+                    )
+                    val bitmap = if (scale < 1f) {
+                        android.graphics.Bitmap.createScaledBitmap(
+                            original,
+                            (original.width * scale).toInt(),
+                            (original.height * scale).toInt(),
+                            true
+                        )
+                    } else {
+                        original
+                    }
+                    val out = java.io.ByteArrayOutputStream()
+                    bitmap.compress(
+                        android.graphics.Bitmap.CompressFormat.JPEG, 85, out
+                    )
+                    lastPhotoBitmap = bitmap
+                    lastPhotoBase64 = android.util.Base64.encodeToString(
+                        out.toByteArray(), android.util.Base64.NO_WRAP
+                    )
+                    statusText = "CAPTURA LISTA PARA ANALIZAR"
+                    replyText = "Captura recibida. Analizando lo que se ve..."
+                    pendingPhotoAnalysis = true
+                }
+            } catch (e: Exception) {
+                replyText = "No pude abrir esa imagen: ${e.message}"
+            }
         }
     }
 
@@ -1069,6 +1149,8 @@ fun JarvisAssistantScreen() {
                 excerpt
             )
             res.onSuccess { out ->
+                rememberTurn("user", aiPrompt)
+                rememberTurn("assistant", out)
                 replyText = out
                 statusText = "PANTALLA"
                 speak(out)
@@ -1359,7 +1441,13 @@ fun JarvisAssistantScreen() {
                     "Fecha y hora actuales: $now.$locationContext " +
                     "Si la pregunta requiere datos actuales (noticias, precios, horarios, " +
                     "tráfico, eventos), usa la búsqueda en internet y responde con el dato " +
-                    "más reciente, mencionando la fuente por su nombre solo si importa."
+                    "más reciente, mencionando la fuente por su nombre solo si importa. " +
+                    "Contexto real de José: su computadora tiene Ubuntu con Ollama y " +
+                    "JARVIS Bridge, se conecta por el hotspot de su teléfono; nunca " +
+                    "supongas Windows ni Mac. Recuerdas el historial de esta " +
+                    "conversación: si José confirma con sí, hazlo, adelante o " +
+                    "similar, continúa de inmediato la tarea que propusiste, sin " +
+                    "volver a preguntar ni empezar de cero."
             }
             // Búsqueda en tiempo real para preguntas de datos actuales.
             val realtimeKeywords = listOf(
@@ -1384,7 +1472,9 @@ fun JarvisAssistantScreen() {
             val res = if (hybridOllama && !useSearch && photo == null && !translateMode) {
                 statusText = "PENSANDO EN TU PC..."
                 val streamed = OllamaClient.askStreaming(
-                    ollamaUrl, ollamaModel, systemPrompt, aiPrompt
+                    ollamaUrl, ollamaModel, systemPrompt,
+                    "Historial:\n" + historyTranscript() +
+                        "\nJosé: " + aiPrompt
                 ) { sentence ->
                     spokeStreaming = true
                     speakQueued(sentence)
@@ -1533,14 +1623,36 @@ fun JarvisAssistantScreen() {
             .padding(18.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        Text(
-            text = "J.A.R.V.I.S.",
-            color = cyan,
-            fontSize = 26.sp,
-            fontWeight = FontWeight.Bold,
-            letterSpacing = 6.sp,
-            fontFamily = FontFamily.Monospace
-        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "J.A.R.V.I.S.",
+                color = cyan,
+                fontSize = 26.sp,
+                fontWeight = FontWeight.Bold,
+                letterSpacing = 6.sp,
+                fontFamily = FontFamily.Monospace
+            )
+            OutlinedButton(onClick = { showSettings = !showSettings }) {
+                Text(
+                    if (showSettings) "✕ CERRAR" else "⚙",
+                    color = Color(0xFFFF7A00),
+                    fontSize = 18.sp
+                )
+            }
+        }
+        if (showSettings) {
+            Text(
+                text = "CONFIGURACIÓN",
+                color = Color(0xFFFF7A00),
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Bold,
+                letterSpacing = 3.sp
+            )
+        }
         Text(
             text = statusText,
             color = cyan.copy(alpha = 0.75f),
@@ -1550,7 +1662,7 @@ fun JarvisAssistantScreen() {
 
         Spacer(modifier = Modifier.height(14.dp))
         JarvisCoreRing(
-            modifier = Modifier.size(170.dp),
+            modifier = Modifier.size(if (showSettings) 110.dp else 270.dp),
             color = Color(0xFFFF7A00),
             active = isListening || isSpeaking,
             level = voiceLevel
@@ -1567,23 +1679,39 @@ fun JarvisAssistantScreen() {
         ) {
             Icon(Icons.Default.Mic, contentDescription = null, tint = cyan)
             Spacer(modifier = Modifier.width(8.dp))
-            Text(if (isListening) "ESCUCHANDO..." else "HABLAR CON JARVIS", color = cyan)
+            Text(if (isListening) "ESCUCHANDO..." else "TOCA PARA HABLAR CON JARVIS", color = cyan)
         }
 
         Spacer(modifier = Modifier.height(8.dp))
 
-        // Apoyo visual: toma una foto y JARVIS describe lo que se ve
-        OutlinedButton(onClick = { openCamera() }) {
-            Text("VER CON CÁMARA", color = cyan, fontSize = 12.sp)
+        if (!showSettings) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedButton(
+                    onClick = { openCamera() },
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text("VER CON CÁMARA", color = cyan, fontSize = 12.sp)
+                }
+                OutlinedButton(
+                    onClick = { imagePickerLauncher.launch("image/*") },
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text("SUBIR CAPTURA", color = Color(0xFFFF7A00), fontSize = 12.sp)
+                }
+            }
+            Text(
+                text = "Toma una foto o sube una captura y te analizo lo que se ve.",
+                color = Color.White.copy(alpha = 0.75f),
+                fontSize = 11.sp
+            )
         }
-        Text(
-            text = "Apoyo visual: toma una foto y te describo lo que se ve.",
-            color = Color.White.copy(alpha = 0.75f),
-            fontSize = 11.sp
-        )
 
         Spacer(modifier = Modifier.height(8.dp))
 
+        if (showSettings) {
         // Ubicación y clima en tiempo real
         OutlinedButton(onClick = { requestLocationAndWeather("both") }) {
             Text("UBICACIÓN Y CLIMA", color = cyan, fontSize = 12.sp)
@@ -1628,6 +1756,7 @@ fun JarvisAssistantScreen() {
             }
         }
 
+        }
         // Miniatura de la última foto capturada
         lastPhotoBitmap?.let { bitmap ->
             Spacer(modifier = Modifier.height(10.dp))
@@ -1644,6 +1773,7 @@ fun JarvisAssistantScreen() {
 
         Spacer(modifier = Modifier.height(12.dp))
 
+        if (!showSettings) {
         // Respuesta actual
         Surface(
             color = Color(0xFF0A1D2F),
@@ -1679,6 +1809,8 @@ fun JarvisAssistantScreen() {
             Text("ENVIAR", color = darkBg, fontWeight = FontWeight.Bold)
         }
 
+        }
+        if (showSettings) {
         Spacer(modifier = Modifier.height(12.dp))
 
         // Traductor rápido
@@ -2057,6 +2189,15 @@ fun JarvisAssistantScreen() {
                 androidx.compose.ui.text.input.PasswordVisualTransformation(),
             modifier = Modifier.fillMaxWidth()
         )
+        Spacer(modifier = Modifier.height(12.dp))
+        OutlinedButton(onClick = {
+            chatHistory.clear()
+            prefs.edit().remove("chat_history").apply()
+            replyText = "Historial borrado. Empezamos de cero."
+        }) {
+            Text("BORRAR HISTORIAL DE CONVERSACIÓN", color = Color(0xFFFF7A00), fontSize = 12.sp)
+        }
+        }
     }
 }
 

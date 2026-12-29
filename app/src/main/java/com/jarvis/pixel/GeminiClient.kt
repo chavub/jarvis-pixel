@@ -41,7 +41,8 @@ object GeminiClient {
         systemPrompt: String,
         userPrompt: String,
         imageBase64: String?,
-        useGoogleSearch: Boolean = false
+        useGoogleSearch: Boolean = false,
+        history: List<Pair<String, String>> = emptyList()
     ): Result<String> = withContext(Dispatchers.IO) {
         val cleanKey = cleanApiKey(apiKey)
         if (cleanKey.isBlank() || cleanKey.contains("git") ||
@@ -61,7 +62,7 @@ object GeminiClient {
 
         for ((model, withSearch) in attempts) {
             try {
-                val text = requestOnce(model, cleanKey, systemPrompt, userPrompt, imageBase64, withSearch)
+                val text = requestOnce(model, cleanKey, systemPrompt, userPrompt, imageBase64, withSearch, history)
                 if (text.isNotBlank()) return@withContext Result.success(text)
                 lastError = IllegalStateException("Gemini respondió vacío")
             } catch (e: Exception) {
@@ -99,7 +100,8 @@ object GeminiClient {
         systemPrompt: String,
         userPrompt: String,
         imageBase64: String?,
-        useGoogleSearch: Boolean
+        useGoogleSearch: Boolean,
+        history: List<Pair<String, String>> = emptyList()
     ): String {
         val endpoint =
             "https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent"
@@ -128,10 +130,19 @@ object GeminiClient {
                     JSONArray().put(JSONObject().put("text", systemPrompt))
                 )
             )
-            put(
-                "contents",
-                JSONArray().put(JSONObject().put("role", "user").put("parts", parts))
-            )
+            val contents = JSONArray()
+            history.takeLast(20).forEach { (role, text) ->
+                contents.put(
+                    JSONObject()
+                        .put("role", if (role == "assistant") "model" else "user")
+                        .put(
+                            "parts",
+                            JSONArray().put(JSONObject().put("text", text))
+                        )
+                )
+            }
+            contents.put(JSONObject().put("role", "user").put("parts", parts))
+            put("contents", contents)
             if (useGoogleSearch) {
                 put(
                     "tools",
