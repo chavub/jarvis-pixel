@@ -8,7 +8,10 @@ import android.content.pm.PackageManager
 import android.location.Geocoder
 import android.location.Location
 import android.location.LocationManager
+import android.hardware.camera2.CameraManager
 import android.media.AudioManager
+import android.os.PowerManager
+import android.view.KeyEvent
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.net.Uri
@@ -94,12 +97,25 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.Locale
+import kotlin.math.cos
 import kotlin.math.sin
 import kotlin.random.Random
 
 class MainActivity : ComponentActivity() {
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        if (intent.getBooleanExtra(EXTRA_AUTO_LISTEN, false)) {
+            autoListenRequested.value = true
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (intent?.getBooleanExtra(EXTRA_AUTO_LISTEN, false) == true) {
+            autoListenRequested.value = true
+        }
         setContent {
             // Tema oscuro: sin esto, Material usa el esquema claro y el texto
             // de los campos sale oscuro sobre el fondo oscuro (ilegible).
@@ -115,6 +131,13 @@ class MainActivity : ComponentActivity() {
                 JarvisAssistantScreen()
             }
         }
+    }
+
+    companion object {
+        const val EXTRA_AUTO_LISTEN = "auto_listen"
+
+        /** La burbuja flotante pide abrir JARVIS escuchando de inmediato. */
+        val autoListenRequested = mutableStateOf(false)
     }
 }
 
@@ -167,6 +190,56 @@ fun JarvisAssistantScreen() {
         mutableFloatStateOf(prefs.getInt("personality_rudeness", 25).toFloat())
     }
     var overlayRunning by remember { mutableStateOf(JarvisOverlayService.isRunning) }
+
+    // Modo híbrido Ollama en la computadora de casa.
+    var hybridOllama by remember {
+        mutableStateOf(prefs.getBoolean("hybrid_ollama", false))
+    }
+    var ollamaUrl by remember {
+        mutableStateOf(prefs.getString("ollama_url", "http://192.168.1.100:11434").orEmpty())
+    }
+    var ollamaModel by remember {
+        mutableStateOf(prefs.getString("ollama_model", "qwen2.5:7b").orEmpty())
+    }
+    var ollamaStatus by remember { mutableStateOf("") }
+
+    fun saveOllamaSettings() {
+        prefs.edit()
+            .putBoolean("hybrid_ollama", hybridOllama)
+            .putString("ollama_url", ollamaUrl.trim())
+            .putString("ollama_model", ollamaModel.trim())
+            .apply()
+    }
+
+    /**
+     * Cerebro híbrido: en casa pregunta primero a Ollama en la PC
+     * (rápido en red local, sin gastar cuota); si la PC no responde,
+     * o si la pregunta necesita búsqueda en internet/foto, usa Gemini.
+     */
+    suspend fun askAi(
+        systemPrompt: String,
+        userPrompt: String,
+        useSearch: Boolean = false,
+        imageBase64: String? = null
+    ): Result<String> {
+        if (hybridOllama && !useSearch && imageBase64 == null) {
+            val local = OllamaClient.ask(ollamaUrl, ollamaModel, systemPrompt, userPrompt)
+            if (local.isSuccess) return local
+            if (apiKey.isBlank()) {
+                return Result.failure(
+                    IllegalStateException(
+                        "No pude llegar a Ollama en tu computadora " +
+                            "(${local.exceptionOrNull()?.message}). Revisa que la PC esté " +
+                            "encendida, en la misma red y con Ollama escuchando en la red."
+                    )
+                )
+            }
+            // La PC no respondió: respaldo automático con Gemini.
+        }
+        return GeminiClient.askWithImage(
+            apiKey, systemPrompt, userPrompt, imageBase64, useGoogleSearch = useSearch
+        )
+    }
 
     fun savePersonality() {
         prefs.edit()
@@ -652,6 +725,11 @@ fun JarvisAssistantScreen() {
         }
     }
 
+    fun normalizeText(value: String): String {
+        val normalized = java.text.Normalizer.normalize(value, java.text.Normalizer.Form.NFD)
+        return normalized.replace(Regex("\\p{Mn}+"), "").lowercase().trim()
+    }
+
     fun findPhoneForName(name: String): String? {
         if (ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CONTACTS) !=
             PackageManager.PERMISSION_GRANTED
@@ -662,17 +740,31 @@ fun JarvisAssistantScreen() {
             val uri = ContactsContract.CommonDataKinds.Phone.CONTENT_URI
             val projection = arrayOf(
                 ContactsContract.CommonDataKinds.Phone.NUMBER,
-                ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME
+                ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME,
+                ContactsContract.CommonDataKinds.Phone.TYPE
             )
-            context.contentResolver.query(
-                uri,
-                projection,
-                "${ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME} LIKE ?",
-                arrayOf("%$name%"),
-                null
-            )?.use { cursor ->
-                if (cursor.moveToFirst()) cursor.getString(0) else null
+            val wanted = normalizeText(name)
+            var best: Pair<Int, String>? = null
+            context.contentResolver.query(uri, projection, null, null, null)?.use { cursor ->
+                while (cursor.moveToNext()) {
+                    val number = cursor.getString(0).orEmpty()
+                    val display = normalizeText(cursor.getString(1).orEmpty())
+                    val type = cursor.getInt(2)
+                    if (number.isBlank() || display.isBlank()) continue
+                    var score = when {
+                        display == wanted -> 100
+                        display.startsWith(wanted) -> 80
+                        display.split(" ").any { it == wanted } -> 70
+                        display.contains(wanted) -> 50
+                        wanted.split(" ").all { display.contains(it) } -> 40
+                        else -> 0
+                    }
+                    if (score == 0) continue
+                    if (type == ContactsContract.CommonDataKinds.Phone.TYPE_MOBILE) score += 10
+                    if (best == null || score > best!!.first) best = score to number
+                }
             }
+            best?.second
         } catch (_: Exception) {
             null
         }
@@ -708,7 +800,11 @@ fun JarvisAssistantScreen() {
         try {
             when {
                 channel.contains("whatsapp") && phone != null -> {
-                    val number = phone.filter { it.isDigit() }
+                    var number = phone.filter { it.isDigit() }
+                    // WhatsApp pide lada de país: número mexicano de 10 dígitos.
+                    if (number.length == 10) number = "52$number"
+                    // El lector de pantalla tocará "Enviar" solo.
+                    ScreenStore.whatsAppSendUntil = System.currentTimeMillis() + 45_000
                     val intent = Intent(
                         Intent.ACTION_VIEW,
                         Uri.parse("https://wa.me/$number?text=${Uri.encode(body)}")
@@ -736,7 +832,13 @@ fun JarvisAssistantScreen() {
                     return
                 }
             }
-            val msg = "Te dejé el mensaje para $target listo. Solo toca enviar."
+            val msg = if (channel.contains("whatsapp") &&
+                JarvisAccessibilityService.instance != null
+            ) {
+                "Enviando el WhatsApp a $target."
+            } else {
+                "Te dejé el mensaje para $target listo. Solo toca enviar."
+            }
             replyText = msg
             statusText = "MENSAJE"
             speak(msg)
@@ -745,8 +847,190 @@ fun JarvisAssistantScreen() {
         }
     }
 
+
+    // --- Control de aplicaciones ---
+    fun openAppByName(appName: String): Boolean {
+        val wanted = normalizeText(appName)
+            .removePrefix("la ").removePrefix("el ").removePrefix("app ").trim()
+        if (wanted.isBlank()) return false
+        val known = mapOf(
+            "spotify" to "com.spotify.music",
+            "whatsapp" to "com.whatsapp",
+            "youtube" to "com.google.android.youtube",
+            "gmail" to "com.google.android.gm",
+            "maps" to "com.google.android.apps.maps",
+            "chrome" to "com.android.chrome",
+            "telegram" to "org.telegram.messenger",
+            "instagram" to "com.instagram.android",
+            "facebook" to "com.facebook.katana",
+            "tiktok" to "com.zhiliaoapp.musically",
+            "netflix" to "com.netflix.mediaclient",
+            "camara" to "com.google.android.GoogleCamera",
+            "fotos" to "com.google.android.apps.photos",
+            "ajustes" to "com.android.settings",
+            "configuracion" to "com.android.settings",
+            "telefono" to "com.google.android.dialer",
+            "mensajes" to "com.google.android.apps.messaging",
+            "reloj" to "com.google.android.deskclock",
+            "calculadora" to "com.google.android.calculator",
+            "archivos" to "com.google.android.apps.nbu.files",
+            "drive" to "com.google.android.apps.docs",
+            "calendario" to "com.google.android.calendar",
+            "contactos" to "com.google.android.contacts",
+            "gemini" to "com.google.android.apps.bard",
+            "play store" to "com.android.vending",
+            "waze" to "com.waze",
+            "amazon" to "com.amazon.mShop.android.shopping",
+            "mercado libre" to "com.mercadolibre",
+            "bbva" to "com.bancomer.mbanking"
+        )
+        val pm = context.packageManager
+        fun launch(pkg: String): Boolean {
+            val intent = pm.getLaunchIntentForPackage(pkg) ?: return false
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            context.startActivity(intent)
+            return true
+        }
+        known[wanted]?.let { if (launch(it)) return true }
+        // Buscar entre todas las apps instaladas por su nombre visible.
+        return try {
+            val apps = pm.getInstalledApplications(0)
+            val match = apps.firstOrNull {
+                normalizeText(pm.getApplicationLabel(it).toString()) == wanted
+            } ?: apps.firstOrNull {
+                normalizeText(pm.getApplicationLabel(it).toString()).contains(wanted)
+            }
+            match != null && launch(match.packageName)
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    fun openAppCommand(appName: String) {
+        val clean = appName.trim().trimEnd('.', '!')
+        if (openAppByName(clean)) {
+            val msg = "Abriendo $clean."
+            replyText = msg
+            statusText = "APP"
+            speak(msg)
+        } else {
+            val msg = "No encontré la app $clean instalada en tu teléfono."
+            replyText = msg
+            speak(msg)
+        }
+    }
+
+    fun spotifySearch(query: String) {
+        val q = query.trim()
+        try {
+            val intent = Intent(
+                Intent.ACTION_VIEW,
+                Uri.parse("spotify:search:${Uri.encode(q)}")
+            ).apply { setPackage("com.spotify.music") }
+            context.startActivity(intent)
+            val msg = "Buscando en Spotify: $q. Toca la canción y a darle."
+            replyText = msg
+            statusText = "SPOTIFY"
+            speak(msg)
+        } catch (_: Exception) {
+            openAppCommand("spotify")
+        }
+    }
+
+    fun mediaKey(keyCode: Int, msg: String) {
+        audioManager.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, keyCode))
+        audioManager.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_UP, keyCode))
+        replyText = msg
+        statusText = "MÚSICA"
+        speak(msg)
+    }
+
+    var flashlightOn by remember { mutableStateOf(false) }
+
+    fun setFlashlight(on: Boolean) {
+        try {
+            val cameraManager =
+                context.getSystemService(Context.CAMERA_SERVICE) as CameraManager
+            val cameraId = cameraManager.cameraIdList.firstOrNull { id ->
+                cameraManager.getCameraCharacteristics(id)
+                    .get(android.hardware.camera2.CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
+            }
+            if (cameraId != null) {
+                cameraManager.setTorchMode(cameraId, on)
+                flashlightOn = on
+                val msg = if (on) "Linterna encendida." else "Linterna apagada."
+                replyText = msg
+                speak(msg)
+                return
+            }
+        } catch (_: Exception) {
+        }
+        replyText = "No pude controlar la linterna."
+        speak(replyText)
+    }
+
+    fun callContact(target: String) {
+        val digitsOnly = target.filter { it.isDigit() || it == '+' }
+        val looksLikePhone = digitsOnly.count { it.isDigit() } >= 7 &&
+            target.all { it.isDigit() || it in "+ -()" }
+        val phone = if (looksLikePhone) digitsOnly else findPhoneForName(target)
+        if (phone == null) {
+            val msg = "No encontré a $target en tus contactos."
+            replyText = msg
+            speak(msg)
+            return
+        }
+        val canCall = ContextCompat.checkSelfPermission(
+            context, Manifest.permission.CALL_PHONE
+        ) == PackageManager.PERMISSION_GRANTED
+        try {
+            val intent = Intent(
+                if (canCall) Intent.ACTION_CALL else Intent.ACTION_DIAL,
+                Uri.parse("tel:$phone")
+            )
+            context.startActivity(intent)
+            val msg = if (canCall) "Llamando a $target." else
+                "Te dejé la llamada a $target lista, solo toca llamar."
+            replyText = msg
+            speak(msg)
+        } catch (e: Exception) {
+            replyText = "No pude llamar: ${e.message}"
+        }
+    }
+
+    fun accessibilityAction(action: String, arg: String = "") {
+        val service = JarvisAccessibilityService.instance
+        if (service == null) {
+            val msg = "Para controlar la pantalla necesito el lector activado. " +
+                "Te abro Accesibilidad, activa JARVIS y vuelve."
+            replyText = msg
+            speak(msg)
+            try {
+                context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+            } catch (_: Exception) {
+            }
+            return
+        }
+        val ok = when (action) {
+            "back" -> service.goBack()
+            "home" -> service.goHome()
+            "recents" -> service.openRecents()
+            "notifications" -> service.openNotifications()
+            "scroll_down" -> service.scrollDown()
+            "scroll_up" -> service.scrollUp()
+            "click" -> service.clickByText(arg)
+            "type" -> service.typeText(arg)
+            else -> false
+        }
+        val msg = if (ok) "Listo." else "No pude hacerlo en esta pantalla."
+        replyText = msg
+        speak(msg)
+    }
+
     fun readScreen() {
-        val screenText = ScreenStore.latestText
+        // Captura fresca en este instante, no solo lo último guardado.
+        val screenText = JarvisAccessibilityService.instance?.captureNow()
+            ?: ScreenStore.latestText
         if (screenText.isBlank()) {
             val msg = "Todavía no puedo leer la pantalla. Activa JARVIS en " +
                 "Accesibilidad y luego abre la app que quieras que te lea."
@@ -762,15 +1046,14 @@ fun JarvisAssistantScreen() {
         statusText = "LEYENDO PANTALLA..."
         scope.launch {
             val excerpt = screenText.take(6000)
-            if (apiKey.isBlank()) {
+            if (apiKey.isBlank() && !hybridOllama) {
                 val msg = "Esto dice la pantalla: ${excerpt.take(700)}"
                 replyText = msg
                 statusText = "PANTALLA"
                 speak(msg)
                 return@launch
             }
-            val res = GeminiClient.ask(
-                apiKey,
+            val res = askAi(
                 "Eres JARVIS. Te paso el texto visible de la pantalla del usuario. " +
                     "Resúmelo en español de México, claro y breve, pensado para escucharse. " +
                     "Destaca lo importante: quién escribe, qué pide, fechas, montos o botones clave.",
@@ -908,15 +1191,108 @@ fun JarvisAssistantScreen() {
                 requestLocationAndWeather("weather")
                 return
             }
-            (lower.startsWith("busca ") || lower.startsWith("encuentra ") ||
-                lower.contains("cerca de mí") || lower.contains("cerca de mi") ||
-                lower.contains("dónde hay") || lower.contains("donde hay")) &&
-                !lower.contains("internet") && !lower.contains("noticia") -> {
-                val query = when {
-                    lower.startsWith("busca ") -> trimmed.drop("busca ".length)
-                    lower.startsWith("encuentra ") -> trimmed.drop("encuentra ".length)
-                    else -> trimmed
-                }.trim()
+            // --- Control de aplicaciones ---
+            Regex("(?i)(?:pon|reproduce|busca|quiero escuchar) (.+?) en spotify")
+                .containsMatchIn(trimmed) -> {
+                val match = Regex("(?i)(?:pon|reproduce|busca|quiero escuchar) (.+?) en spotify")
+                    .find(trimmed)
+                spotifySearch(match?.groupValues?.get(1).orEmpty())
+                return
+            }
+            lower.contains("pausa la música") || lower.contains("pausa la musica") ||
+                lower == "pausa" || lower.contains("detén la música") ||
+                lower.contains("deten la musica") -> {
+                mediaKey(KeyEvent.KEYCODE_MEDIA_PAUSE, "Música en pausa.")
+                return
+            }
+            lower.contains("siguiente canción") || lower.contains("siguiente cancion") ||
+                lower.contains("cambia la canción") || lower.contains("cambia la cancion") -> {
+                mediaKey(KeyEvent.KEYCODE_MEDIA_NEXT, "Siguiente canción.")
+                return
+            }
+            lower.contains("canción anterior") || lower.contains("cancion anterior") -> {
+                mediaKey(KeyEvent.KEYCODE_MEDIA_PREVIOUS, "Canción anterior.")
+                return
+            }
+            lower.contains("reanuda la música") || lower.contains("reanuda la musica") ||
+                lower.contains("sigue la música") || lower.contains("pon play") -> {
+                mediaKey(KeyEvent.KEYCODE_MEDIA_PLAY, "A darle play.")
+                return
+            }
+            lower.contains("enciende la linterna") || lower.contains("prende la linterna") -> {
+                setFlashlight(true)
+                return
+            }
+            lower.contains("apaga la linterna") -> {
+                setFlashlight(false)
+                return
+            }
+            Regex("(?i)(?:llama|llámale|llamale|márcale|marcal[ea]) a (.+)")
+                .containsMatchIn(trimmed) -> {
+                val match = Regex("(?i)(?:llama|llámale|llamale|márcale|marcal[ea]) a (.+)")
+                    .find(trimmed)
+                callContact(match?.groupValues?.get(1)?.trim().orEmpty())
+                return
+            }
+            lower == "regresa" || lower == "atrás" || lower == "atras" ||
+                lower.contains("ve atrás") || lower.contains("ve atras") -> {
+                accessibilityAction("back")
+                return
+            }
+            lower.contains("ve a inicio") || lower.contains("pantalla de inicio") ||
+                lower == "inicio" -> {
+                accessibilityAction("home")
+                return
+            }
+            lower.contains("apps recientes") || lower.contains("aplicaciones recientes") -> {
+                accessibilityAction("recents")
+                return
+            }
+            lower.contains("abre las notificaciones") ||
+                lower.contains("muestra las notificaciones") -> {
+                accessibilityAction("notifications")
+                return
+            }
+            lower.contains("desliza hacia abajo") || lower.contains("baja la pantalla") -> {
+                accessibilityAction("scroll_down")
+                return
+            }
+            lower.contains("desliza hacia arriba") || lower.contains("sube la pantalla") -> {
+                accessibilityAction("scroll_up")
+                return
+            }
+            Regex("(?i)(?:toca|pulsa|presiona|dale clic a|haz clic en) (.+)")
+                .containsMatchIn(trimmed) -> {
+                val match = Regex("(?i)(?:toca|pulsa|presiona|dale clic a|haz clic en) (.+)")
+                    .find(trimmed)
+                accessibilityAction("click", match?.groupValues?.get(1)?.trim().orEmpty())
+                return
+            }
+            Regex("(?i)escribe en (?:la pantalla|el campo) (.+)")
+                .containsMatchIn(trimmed) -> {
+                val match = Regex("(?i)escribe en (?:la pantalla|el campo) (.+)")
+                    .find(trimmed)
+                accessibilityAction("type", match?.groupValues?.get(1)?.trim().orEmpty())
+                return
+            }
+            Regex("(?i)(?:abre|abrir|inicia|lanza) (?:la app |la aplicación |la aplicacion )?(.+)")
+                .containsMatchIn(trimmed) &&
+                !lower.contains("cámara") && !lower.contains("camara") &&
+                !lower.contains("notificaciones") -> {
+                val match = Regex(
+                    "(?i)(?:abre|abrir|inicia|lanza) (?:la app |la aplicación |la aplicacion )?(.+)"
+                ).find(trimmed)
+                openAppCommand(match?.groupValues?.get(1)?.trim().orEmpty())
+                return
+            }
+            ((lower.contains("cerca de mí") || lower.contains("cerca de mi") ||
+                lower.contains("dónde hay") || lower.contains("donde hay") ||
+                lower.contains("en maps") || lower.contains("en el mapa")) &&
+                !lower.contains("internet") && !lower.contains("noticia")) -> {
+                val query = trimmed
+                    .replace(Regex("(?i)^busca(me)? "), "")
+                    .replace(Regex("(?i) en maps| en el mapa"), "")
+                    .trim()
                 if (query.isNotEmpty()) {
                     openMapsSearch(query)
                     return
@@ -940,7 +1316,7 @@ fun JarvisAssistantScreen() {
         val capabilities = connectivity?.getNetworkCapabilities(connectivity.activeNetwork)
         val hasInternet = capabilities?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true &&
             capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
-        if (!hasInternet) {
+        if (!hasInternet && !hybridOllama) {
             statusText = "SIN INTERNET"
             replyText = "No tengo conexión a internet. Revisa tu Wi-Fi o datos móviles e inténtalo de nuevo."
             speak(replyText)
@@ -984,14 +1360,16 @@ fun JarvisAssistantScreen() {
                 "quién ganó", "quien gano", "elecciones", "bolsa", "bitcoin",
                 "gasolina", "actual", "última hora", "ultima hora"
             )
+            val explicitSearch = lower.contains("busca") ||
+                lower.contains("búscame") || lower.contains("buscame") ||
+                lower.contains("investiga") || lower.contains("en internet") ||
+                lower.contains("en google")
             val useSearch = !translateMode && photo == null &&
-                realtimeKeywords.any { lower.contains(it) }
+                (explicitSearch || realtimeKeywords.any { lower.contains(it) })
             if (useSearch) {
                 statusText = "BUSCANDO EN INTERNET..."
             }
-            val res = GeminiClient.askWithImage(
-                apiKey, systemPrompt, aiPrompt, photo, useGoogleSearch = useSearch
-            )
+            val res = askAi(systemPrompt, aiPrompt, useSearch = useSearch, imageBase64 = photo)
             // La foto ya se usó; no la reenviamos en cada pregunta siguiente.
             lastPhotoBase64 = null
             res.onSuccess { out ->
@@ -1075,6 +1453,16 @@ fun JarvisAssistantScreen() {
             override fun onEvent(eventType: Int, params: Bundle?) {}
         })
         recognizer.startListening(intent)
+    }
+
+    // Al tocar la burbuja flotante, JARVIS abre y escucha de inmediato.
+    val autoListenRequested by MainActivity.autoListenRequested
+    LaunchedEffect(autoListenRequested) {
+        if (autoListenRequested) {
+            MainActivity.autoListenRequested.value = false
+            delay(450)
+            pendingListen = true
+        }
     }
 
     // Conversación continua: tras hablar JARVIS, vuelve a escuchar solo.
@@ -1439,6 +1827,147 @@ fun JarvisAssistantScreen() {
 
         Spacer(modifier = Modifier.height(14.dp))
 
+        // Cerebro híbrido: Ollama en la computadora de casa
+        Text(
+            "Ollama en tu computadora (híbrido)",
+            color = Color(0xFFFF7A00),
+            fontSize = 15.sp,
+            fontWeight = FontWeight.Bold
+        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                "Usar Ollama en casa primero",
+                color = Color.White,
+                fontSize = 13.sp,
+                modifier = Modifier.weight(1f)
+            )
+            Switch(
+                checked = hybridOllama,
+                onCheckedChange = {
+                    hybridOllama = it
+                    saveOllamaSettings()
+                }
+            )
+        }
+        OutlinedTextField(
+            value = ollamaUrl,
+            onValueChange = {
+                ollamaUrl = it
+                saveOllamaSettings()
+            },
+            label = { Text("Dirección de la PC (ej. http://192.168.1.100:11434)") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
+            colors = OutlinedTextFieldDefaults.colors(
+                focusedContainerColor = Color(0xFF0A1D2F),
+                unfocusedContainerColor = Color(0xFF0A1D2F),
+                focusedTextColor = Color.White,
+                unfocusedTextColor = Color.White,
+                focusedBorderColor = Color(0xFFFF7A00),
+                unfocusedBorderColor = Color.White.copy(alpha = 0.5f),
+                focusedLabelColor = Color(0xFFFF7A00),
+                unfocusedLabelColor = Color.White.copy(alpha = 0.7f)
+            )
+        )
+        Spacer(modifier = Modifier.height(8.dp))
+        OutlinedTextField(
+            value = ollamaModel,
+            onValueChange = {
+                ollamaModel = it
+                saveOllamaSettings()
+            },
+            label = { Text("Modelo (ej. qwen2.5:7b)") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
+            colors = OutlinedTextFieldDefaults.colors(
+                focusedContainerColor = Color(0xFF0A1D2F),
+                unfocusedContainerColor = Color(0xFF0A1D2F),
+                focusedTextColor = Color.White,
+                unfocusedTextColor = Color.White,
+                focusedBorderColor = Color(0xFFFF7A00),
+                unfocusedBorderColor = Color.White.copy(alpha = 0.5f),
+                focusedLabelColor = Color(0xFFFF7A00),
+                unfocusedLabelColor = Color.White.copy(alpha = 0.7f)
+            )
+        )
+        Spacer(modifier = Modifier.height(8.dp))
+        OutlinedButton(
+            onClick = {
+                ollamaStatus = "Probando conexión con tu computadora..."
+                scope.launch {
+                    OllamaClient.testConnection(ollamaUrl)
+                        .onSuccess { models ->
+                            ollamaStatus = if (models.isEmpty()) {
+                                "Conectado, pero la PC no tiene modelos. Descarga uno con: ollama pull qwen2.5:7b"
+                            } else {
+                                "Conectado. Modelos en tu PC: ${models.joinToString(", ")}"
+                            }
+                            speak("Conexión con tu computadora lista.")
+                        }
+                        .onFailure { err ->
+                            ollamaStatus = "No pude conectar: ${err.message}. Revisa que la PC " +
+                                "esté encendida, en la misma red Wi-Fi y Ollama escuchando en la red."
+                        }
+                }
+            },
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text("PROBAR CONEXIÓN CON LA PC")
+        }
+        if (ollamaStatus.isNotBlank()) {
+            Text(
+                ollamaStatus,
+                color = Color.White.copy(alpha = 0.8f),
+                fontSize = 11.sp
+            )
+        }
+        Text(
+            text = "En casa JARVIS le pregunta primero a tu PC (sin gastar cuota y " +
+                "con menos espera de red); si la PC no responde, usa Gemini solo. " +
+                "La búsqueda en internet y la cámara siguen con Gemini.",
+            color = Color.White.copy(alpha = 0.65f),
+            fontSize = 11.sp
+        )
+
+        Spacer(modifier = Modifier.height(10.dp))
+
+        // Que Android no duerma a JARVIS en segundo plano
+        OutlinedButton(
+            onClick = {
+                try {
+                    val powerManager =
+                        context.getSystemService(Context.POWER_SERVICE) as PowerManager
+                    if (!powerManager.isIgnoringBatteryOptimizations(context.packageName)) {
+                        context.startActivity(
+                            Intent(
+                                Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                                Uri.parse("package:${context.packageName}")
+                            )
+                        )
+                    } else {
+                        replyText = "JARVIS ya puede trabajar en segundo plano sin que Android lo duerma."
+                        speak(replyText)
+                    }
+                } catch (_: Exception) {
+                    try {
+                        context.startActivity(
+                            Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+                        )
+                    } catch (_: Exception) {
+                    }
+                }
+            },
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text("PERMITIR SEGUNDO PLANO (BATERÍA)")
+        }
+
+        Spacer(modifier = Modifier.height(14.dp))
+
         // API Key de Gemini
         OutlinedTextField(
             value = apiKey,
@@ -1487,92 +2016,151 @@ fun JarvisCoreRing(
         initialValue = 0f,
         targetValue = 360f,
         animationSpec = infiniteRepeatable(
-            tween(if (active) 2600 else 9000, easing = LinearEasing)
+            tween(if (active) 3400 else 11000, easing = LinearEasing)
         ),
         label = "angle"
     )
-    val angleReverse by transition.animateFloat(
-        initialValue = 360f,
-        targetValue = 0f,
+    val breathe by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
         animationSpec = infiniteRepeatable(
-            tween(if (active) 3800 else 13000, easing = LinearEasing)
+            tween(2600, easing = LinearEasing),
+            repeatMode = androidx.compose.animation.core.RepeatMode.Reverse
         ),
-        label = "angleReverse"
+        label = "breathe"
     )
-    // Anillos naranjas que vibran con la voz: el radio y el grosor crecen
-    // con el nivel de voz al hablar o al escuchar.
+    // Nivel de voz suavizado: la animación reacciona sin brincos.
     val pulse = if (active) level.coerceIn(0f, 1f) else 0f
+    val energy = (breathe * 0.35f + pulse * 0.85f).coerceIn(0f, 1.2f)
+
     Canvas(modifier = modifier) {
         val baseR = size.minDimension / 2f
         val c = Offset(size.width / 2f, size.height / 2f)
         val orange = color
         val amber = Color(0xFFFFB347)
         val deepOrange = Color(0xFFFF5500)
+        val pale = Color(0xFFFFE6C4)
 
-        // Resplandor central que late con la voz
+        // Resplandor en capas (halo de energía)
+        for (i in 5 downTo 1) {
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colors = listOf(
+                        orange.copy(alpha = 0.10f + energy * 0.10f),
+                        Color.Transparent
+                    ),
+                    center = c,
+                    radius = baseR * (0.45f + i * 0.11f + energy * 0.05f)
+                ),
+                radius = baseR * (0.45f + i * 0.11f + energy * 0.05f),
+                center = c
+            )
+        }
+
+        // Marcas tipo reloj en el borde exterior
+        for (i in 0 until 72) {
+            val a = Math.toRadians(i * 5.0)
+            val long = i % 6 == 0
+            val r1 = baseR * if (long) 0.90f else 0.935f
+            val r2 = baseR * 0.975f
+            drawLine(
+                color = orange.copy(alpha = if (long) 0.65f else 0.28f),
+                start = Offset(
+                    c.x + (cos(a) * r1).toFloat(),
+                    c.y + (sin(a) * r1).toFloat()
+                ),
+                end = Offset(
+                    c.x + (cos(a) * r2).toFloat(),
+                    c.y + (sin(a) * r2).toFloat()
+                ),
+                strokeWidth = if (long) 2.6f else 1.3f,
+                cap = StrokeCap.Round
+            )
+        }
+
+        fun gradientArc(radius: Float, start: Float, sweep: Float, width: Float) {
+            drawArc(
+                brush = Brush.sweepGradient(
+                    colors = listOf(
+                        Color.Transparent,
+                        deepOrange,
+                        orange,
+                        amber,
+                        pale,
+                        Color.Transparent
+                    ),
+                    center = c
+                ),
+                startAngle = start,
+                sweepAngle = sweep,
+                useCenter = false,
+                topLeft = Offset(c.x - radius, c.y - radius),
+                size = Size(radius * 2f, radius * 2f),
+                style = Stroke(width = width, cap = StrokeCap.Round)
+            )
+        }
+
+        gradientArc(baseR * (0.84f + energy * 0.015f), angle, 250f, 6f + energy * 6f)
+        gradientArc(baseR * (0.70f + energy * 0.02f), -angle * 1.35f, 215f, 9f + energy * 8f)
+        gradientArc(baseR * (0.56f + energy * 0.025f), angle * 1.9f, 160f, 5f + energy * 6f)
+
+        // Ecualizador radial que baila con la voz
+        for (i in 0 until 48) {
+            val a = Math.toRadians(i * 7.5)
+            val wave = (sin(angle * 0.06f + i * 0.9f) * 0.5f + 0.5f)
+            val lvl = (wave * 0.35f + pulse * (0.4f + wave * 0.6f)).coerceIn(0f, 1f)
+            val r1 = baseR * 0.36f
+            val r2 = baseR * (0.40f + lvl * 0.11f)
+            drawLine(
+                color = amber.copy(alpha = 0.35f + lvl * 0.6f),
+                start = Offset(
+                    c.x + (cos(a) * r1).toFloat(),
+                    c.y + (sin(a) * r1).toFloat()
+                ),
+                end = Offset(
+                    c.x + (cos(a) * r2).toFloat(),
+                    c.y + (sin(a) * r2).toFloat()
+                ),
+                strokeWidth = 3f,
+                cap = StrokeCap.Round
+            )
+        }
+
+        // Partículas en órbita con parpadeo
+        for (i in 0 until 14) {
+            val speed = 0.6f + i * 0.11f
+            val a = Math.toRadians((angle * speed + i * 137.5f).toDouble())
+            val orbit = baseR * (0.60f + (i % 4) * 0.085f)
+            val twinkle = (sin(angle * 0.09f + i * 1.9f) * 0.5f + 0.5f)
+            drawCircle(
+                color = pale.copy(alpha = 0.25f + twinkle * 0.7f),
+                radius = 1.8f + twinkle * 2.6f,
+                center = Offset(
+                    c.x + (cos(a) * orbit).toFloat(),
+                    c.y + (sin(a) * orbit).toFloat()
+                )
+            )
+        }
+
+        // Núcleo con degradado y brillo especular
         drawCircle(
-            color = orange.copy(alpha = 0.16f + pulse * 0.30f),
-            radius = baseR * (0.42f + pulse * 0.16f),
+            brush = Brush.radialGradient(
+                colors = listOf(
+                    Color(0xFFFFF6DC),
+                    amber,
+                    orange,
+                    deepOrange.copy(alpha = 0.0f)
+                ),
+                center = Offset(c.x - baseR * 0.05f, c.y - baseR * 0.07f),
+                radius = baseR * (0.34f + energy * 0.04f)
+            ),
+            radius = baseR * (0.34f + energy * 0.04f),
             center = c
         )
         drawCircle(
-            color = amber.copy(alpha = 0.35f + pulse * 0.45f),
-            radius = baseR * (0.20f + pulse * 0.08f),
-            center = c
-        )
-
-        // Anillo exterior
-        val rOuter = baseR * (0.96f + pulse * 0.03f)
-        drawArc(
-            color = deepOrange.copy(alpha = 0.85f),
-            startAngle = angle,
-            sweepAngle = 150f,
-            useCenter = false,
-            topLeft = Offset(c.x - rOuter, c.y - rOuter),
-            size = Size(rOuter * 2f, rOuter * 2f),
-            style = Stroke(width = 6f + pulse * 7f, cap = StrokeCap.Round)
-        )
-        drawArc(
-            color = orange.copy(alpha = 0.45f),
-            startAngle = angle + 190f,
-            sweepAngle = 90f,
-            useCenter = false,
-            topLeft = Offset(c.x - rOuter, c.y - rOuter),
-            size = Size(rOuter * 2f, rOuter * 2f),
-            style = Stroke(width = 4f + pulse * 4f, cap = StrokeCap.Round)
-        )
-
-        // Anillo medio, gira al revés
-        val rMid = baseR * (0.78f + pulse * 0.05f)
-        drawArc(
-            color = orange,
-            startAngle = angleReverse,
-            sweepAngle = 210f,
-            useCenter = false,
-            topLeft = Offset(c.x - rMid, c.y - rMid),
-            size = Size(rMid * 2f, rMid * 2f),
-            style = Stroke(width = 8f + pulse * 9f, cap = StrokeCap.Round)
-        )
-
-        // Anillo interior
-        val rInner = baseR * (0.58f + pulse * 0.07f)
-        drawArc(
-            color = amber.copy(alpha = 0.9f),
-            startAngle = angle * 1.4f,
-            sweepAngle = 120f,
-            useCenter = false,
-            topLeft = Offset(c.x - rInner, c.y - rInner),
-            size = Size(rInner * 2f, rInner * 2f),
-            style = Stroke(width = 5f + pulse * 6f, cap = StrokeCap.Round)
-        )
-        drawArc(
-            color = orange.copy(alpha = 0.5f),
-            startAngle = angle * 1.4f + 170f,
-            sweepAngle = 70f,
-            useCenter = false,
-            topLeft = Offset(c.x - rInner, c.y - rInner),
-            size = Size(rInner * 2f, rInner * 2f),
-            style = Stroke(width = 4f + pulse * 4f, cap = StrokeCap.Round)
+            color = Color.White.copy(alpha = 0.75f),
+            radius = baseR * 0.045f,
+            center = Offset(c.x - baseR * 0.07f, c.y - baseR * 0.09f)
         )
     }
 }
