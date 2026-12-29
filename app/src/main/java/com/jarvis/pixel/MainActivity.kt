@@ -203,6 +203,35 @@ fun JarvisAssistantScreen() {
         mutableStateOf(prefs.getString("ollama_model", "qwen2.5:1.5b").orEmpty())
     }
     var ollamaStatus by remember { mutableStateOf("") }
+    // Detección automática: ¿estamos conectados a la PC (Ollama) o
+    // solo en el teléfono? Se revisa solo, sin tocar botones.
+    var pcConnected by remember { mutableStateOf(false) }
+    var pcLastCheckMs by remember { mutableStateOf(0L) }
+
+    suspend fun refreshPcConnection(force: Boolean = false): Boolean {
+        if (!hybridOllama) {
+            pcConnected = false
+            return false
+        }
+        val nowMs = System.currentTimeMillis()
+        if (!force && nowMs - pcLastCheckMs < 15000) return pcConnected
+        pcLastCheckMs = nowMs
+        pcConnected = OllamaClient.isReachable(ollamaUrl)
+        return pcConnected
+    }
+    fun modeContext(): String =
+        if (pcConnected) {
+            "Modo actual: estás conectado a la computadora Ubuntu de José " +
+                "vía Ollama por la red local/hotspot; piensas en la PC, pero " +
+                "las acciones del teléfono (alarmas, apps, WhatsApp, " +
+                "linterna, pantalla) se ejecutan nativamente en el Pixel."
+        } else {
+            "Modo actual: estás SOLO en el teléfono de José, NO estás " +
+                "conectado a Ubuntu ni a Ollama en este momento; nunca digas " +
+                "que sí lo estás. Las acciones del teléfono (alarmas, " +
+                "temporizadores, abrir apps, WhatsApp, linterna, leer " +
+                "pantalla) las ejecutas nativamente en el Pixel sin la PC."
+        }
     var showSettings by remember { mutableStateOf(false) }
 
     // Módulo de aprendizaje: JARVIS aprende de José y su personalidad.
@@ -346,13 +375,14 @@ fun JarvisAssistantScreen() {
         useSearch: Boolean = false,
         imageBase64: String? = null
     ): Result<String> {
-        if (hybridOllama && !useSearch && imageBase64 == null) {
+        if (hybridOllama && refreshPcConnection() && !useSearch && imageBase64 == null) {
             val local = OllamaClient.ask(
                 ollamaUrl, ollamaModel, systemPrompt,
                 "Historial:\n" + historyTranscript() +
                     "\nJosé: " + userPrompt
             )
             if (local.isSuccess) return local
+            pcConnected = false
             if (apiKey.isBlank()) {
                 return Result.failure(
                     IllegalStateException(
@@ -1261,6 +1291,76 @@ fun JarvisAssistantScreen() {
         if (trimmed.isEmpty()) return
         val lower = trimmed.lowercase()
 
+        // Alarmas y temporizador: nativos del teléfono, sin PC ni IA.
+        val alarmMatch = Regex(
+            "(?i)(?:pon|programa|crea|activa)?\\s*(?:una\\s+)?alarma\\s+(?:a\\s+las\\s+|para\\s+las\\s+)?(\\d{1,2})(?::(\\d{2}))?\\s*(am|pm|a\\.m\\.|p\\.m\\.|de la mañana|de la tarde|de la noche)?"
+        ).find(lower)
+        val wakeMatch = Regex(
+            "(?i)despiértame\\s+(?:a\\s+las\\s+)?(\\d{1,2})(?::(\\d{2}))?\\s*(am|pm|a\\.m\\.|p\\.m\\.|de la mañana|de la tarde|de la noche)?"
+        ).find(lower)
+        val alarm = alarmMatch ?: wakeMatch
+        if (alarm != null) {
+            var hour = alarm.groupValues[1].toIntOrNull() ?: 7
+            val minute = alarm.groupValues[2].toIntOrNull() ?: 0
+            val meridiem = alarm.groupValues[3]
+            when {
+                meridiem.contains("pm") || meridiem.contains("p.m") ||
+                    meridiem.contains("tarde") || meridiem.contains("noche") ->
+                    if (hour < 12) hour += 12
+                meridiem.contains("am") || meridiem.contains("a.m") ||
+                    meridiem.contains("mañana") ->
+                    if (hour == 12) hour = 0
+            }
+            try {
+                val intent = Intent(android.provider.AlarmClock.ACTION_SET_ALARM).apply {
+                    putExtra(android.provider.AlarmClock.EXTRA_HOUR, hour)
+                    putExtra(android.provider.AlarmClock.EXTRA_MINUTES, minute)
+                    putExtra(android.provider.AlarmClock.EXTRA_MESSAGE, "JARVIS")
+                    putExtra(android.provider.AlarmClock.EXTRA_SKIP_UI, true)
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                context.startActivity(intent)
+                val msg = "Alarma programada en tu teléfono a las " +
+                    "%02d:%02d.".format(hour, minute)
+                replyText = msg
+                statusText = "ALARMA CREADA"
+                speak(msg)
+            } catch (e: Exception) {
+                replyText = "No pude crear la alarma: ${e.message}"
+                speak(replyText)
+            }
+            return
+        }
+        val timerMatch = Regex(
+            "(?i)(?:pon|programa|crea)?\\s*(?:un\\s+)?temporizador\\s+(?:de\\s+)?(\\d+)\\s*(segundos|minutos|horas)"
+        ).find(lower)
+        if (timerMatch != null) {
+            val amount = timerMatch.groupValues[1].toIntOrNull() ?: 1
+            val seconds = when (timerMatch.groupValues[2]) {
+                "segundos" -> amount
+                "horas" -> amount * 3600
+                else -> amount * 60
+            }
+            try {
+                val intent = Intent(android.provider.AlarmClock.ACTION_SET_TIMER).apply {
+                    putExtra(android.provider.AlarmClock.EXTRA_LENGTH, seconds)
+                    putExtra(android.provider.AlarmClock.EXTRA_MESSAGE, "JARVIS")
+                    putExtra(android.provider.AlarmClock.EXTRA_SKIP_UI, true)
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                context.startActivity(intent)
+                val msg = "Temporizador de $amount ${timerMatch.groupValues[2]} " +
+                    "programado en tu teléfono."
+                replyText = msg
+                statusText = "TEMPORIZADOR CREADO"
+                speak(msg)
+            } catch (e: Exception) {
+                replyText = "No pude crear el temporizador: ${e.message}"
+                speak(replyText)
+            }
+            return
+        }
+
         // Comandos locales rápidos
         when {
             lower.contains("lee la pantalla") || lower.contains("qué dice la pantalla") ||
@@ -1500,7 +1600,7 @@ fun JarvisAssistantScreen() {
         val capabilities = connectivity?.getNetworkCapabilities(connectivity.activeNetwork)
         val hasInternet = capabilities?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true &&
             capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
-        if (!hasInternet && !hybridOllama) {
+        if (!hasInternet && !pcConnected) {
             statusText = "SIN INTERNET"
             replyText = "No tengo conexión a internet. Revisa tu Wi-Fi o datos móviles e inténtalo de nuevo."
             speak(replyText)
@@ -1536,8 +1636,8 @@ fun JarvisAssistantScreen() {
                     "Si la pregunta requiere datos actuales (noticias, precios, horarios, " +
                     "tráfico, eventos), usa la búsqueda en internet y responde con el dato " +
                     "más reciente, mencionando la fuente por su nombre solo si importa. " +
-                    "Contexto real de José: su computadora tiene Ubuntu con Ollama y " +
-                    "JARVIS Bridge, se conecta por el hotspot de su teléfono; nunca " +
+                    modeContext() + " La computadora de José tiene Ubuntu con " +
+                    "Ollama y JARVIS Bridge por el hotspot de su teléfono; nunca " +
                     "supongas Windows ni Mac. Recuerdas el historial de esta " +
                     "conversación: si José confirma con sí, hazlo, adelante o " +
                     "similar, continúa de inmediato la tarea que propusiste, sin " +
@@ -1563,7 +1663,9 @@ fun JarvisAssistantScreen() {
             // Híbrido con la PC: streaming frase por frase para que
             // JARVIS empiece a hablar sin esperar toda la respuesta.
             var spokeStreaming = false
-            val res = if (hybridOllama && !useSearch && photo == null && !translateMode) {
+            val usePc = hybridOllama && !useSearch && photo == null &&
+                !translateMode && refreshPcConnection()
+            val res = if (usePc) {
                 statusText = "PENSANDO EN TU PC..."
                 val streamed = OllamaClient.askStreaming(
                     ollamaUrl, ollamaModel, systemPrompt,
@@ -1576,6 +1678,7 @@ fun JarvisAssistantScreen() {
                 if (streamed.isSuccess) {
                     streamed
                 } else if (apiKey.isNotBlank()) {
+                    pcConnected = false
                     // La PC no respondió: respaldo con Gemini.
                     askAi(systemPrompt, aiPrompt, useSearch = false)
                 } else {
@@ -1597,6 +1700,14 @@ fun JarvisAssistantScreen() {
                 replyText = "Error: ${err.message}"
                 statusText = "ERROR DE RED/API"
             }
+        }
+    }
+
+    // Detección automática de la PC cada 20 segundos.
+    LaunchedEffect(hybridOllama, ollamaUrl) {
+        while (true) {
+            refreshPcConnection(force = true)
+            kotlinx.coroutines.delay(20000)
         }
     }
 
@@ -1845,6 +1956,15 @@ fun JarvisAssistantScreen() {
             level = voiceLevel
         )
         Spacer(modifier = Modifier.height(12.dp))
+
+        Text(
+            if (pcConnected) "● CONECTADO A TU PC · UBUNTU / OLLAMA"
+            else "● SOLO TELÉFONO",
+            color = if (pcConnected) Color(0xFFFF7A00) else cyan,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.Bold
+        )
+        Spacer(modifier = Modifier.height(4.dp))
 
         // Botón principal de micrófono
         FilledTonalButton(

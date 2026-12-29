@@ -30,6 +30,41 @@ object OllamaClient {
         return url
     }
 
+    /**
+     * Detección automática y rápida: ¿la PC con Ollama está alcanzable
+     * ahora mismo? Timeout corto para no frenar la conversación.
+     */
+    suspend fun isReachable(rawUrl: String): Boolean =
+        withContext(Dispatchers.IO) {
+            try {
+                val health = (URL("${baseUrl(rawUrl)}/api/health")
+                    .openConnection() as HttpURLConnection).apply {
+                    requestMethod = "GET"
+                    connectTimeout = 1200
+                    readTimeout = 1500
+                }
+                if (health.responseCode in 200..299) {
+                    val json = JSONObject(
+                        health.inputStream.bufferedReader(Charsets.UTF_8).readText()
+                    )
+                    return@withContext json.optString("bridge") == "jarvis-bridge" &&
+                        json.optBoolean("ollama")
+                }
+            } catch (_: Exception) {
+            }
+            try {
+                val conn = (URL("${baseUrl(rawUrl)}/api/tags")
+                    .openConnection() as HttpURLConnection).apply {
+                    requestMethod = "GET"
+                    connectTimeout = 1200
+                    readTimeout = 1500
+                }
+                conn.responseCode in 200..299
+            } catch (_: Exception) {
+                false
+            }
+        }
+
     /** Comprueba que la PC responda y devuelve los modelos disponibles. */
     suspend fun testConnection(rawUrl: String): Result<List<String>> =
         withContext(Dispatchers.IO) {
