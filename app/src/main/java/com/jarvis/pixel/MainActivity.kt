@@ -1511,6 +1511,165 @@ fun JarvisAssistantScreen() {
                 )
                 return
             }
+            lower.startsWith("mi trabajo es ") ||
+                lower.startsWith("mi casa es ") ||
+                lower.startsWith("guarda mi trabajo") ||
+                lower.startsWith("guarda mi casa") -> {
+                val isWork = lower.contains("trabajo")
+                val place = trimmed
+                    .substringAfter(" es ", "")
+                    .substringAfter(" en ", "")
+                    .trim().trimEnd('.')
+                if (place.isBlank()) {
+                    replyAndSpeak(
+                        "Dime la dirección o el nombre del lugar, " +
+                            "por ejemplo: mi trabajo es Coffee Extreme."
+                    )
+                } else {
+                    prefs.edit().putString(
+                        if (isWork) "place_work" else "place_home", place
+                    ).apply()
+                    replyAndSpeak(
+                        "Guardado. Tu ${if (isWork) "trabajo" else "casa"} " +
+                            "es $place. Pídeme: llévame a mi " +
+                            if (isWork) "trabajo." else "casa."
+                    )
+                }
+                return
+            }
+            lower.contains("ruta a mi trabajo") ||
+                lower.contains("ruta para llegar a mi trabajo") ||
+                lower.contains("llévame a mi trabajo") ||
+                lower.contains("llevame a mi trabajo") ||
+                lower.contains("cómo llego a mi trabajo") ||
+                lower.contains("como llego a mi trabajo") ||
+                lower.contains("ruta a mi casa") ||
+                lower.contains("llévame a mi casa") ||
+                lower.contains("llevame a mi casa") ||
+                lower.contains("cómo llego a mi casa") ||
+                lower.contains("como llego a mi casa") -> {
+                val isWork = lower.contains("trabajo")
+                val dest = prefs.getString(
+                    if (isWork) "place_work" else "place_home", ""
+                ).orEmpty()
+                if (dest.isBlank()) {
+                    replyAndSpeak(
+                        "Aún no sé dónde está tu " +
+                            (if (isWork) "trabajo" else "casa") +
+                            ". Dime: mi " +
+                            (if (isWork) "trabajo" else "casa") +
+                            " es, y la dirección o nombre del lugar."
+                    )
+                } else {
+                    val mode = when {
+                        lower.contains("caminando") || lower.contains("a pie") -> "w"
+                        lower.contains("transporte") || lower.contains("camión") ||
+                            lower.contains("camion") -> "r"
+                        lower.contains("bici") -> "b"
+                        else -> "d"
+                    }
+                    try {
+                        val intent = Intent(
+                            Intent.ACTION_VIEW,
+                            Uri.parse(
+                                "google.navigation:q=${Uri.encode(dest)}&mode=$mode"
+                            )
+                        ).apply {
+                            setPackage("com.google.android.apps.maps")
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                        context.startActivity(intent)
+                        replyAndSpeak(
+                            "Abriendo Google Maps con la ruta a tu " +
+                                (if (isWork) "trabajo" else "casa") +
+                                ": $dest."
+                        )
+                    } catch (e: Exception) {
+                        replyAndSpeak("No pude abrir Maps: ${e.message}")
+                    }
+                }
+                return
+            }
+            (lower.contains("ruta") || lower.contains("cómo llego") ||
+                lower.contains("como llego") || lower.contains("llévame") ||
+                lower.contains("llevame")) &&
+                !lower.contains("mi trabajo") && !lower.contains("mi casa") -> {
+                var dest = trimmed
+                listOf(
+                    Regex("(?i).*?(?:ruta|llévame|llevame|cómo llego|como llego)\\s+(?:para llegar\\s+)?(?:a|hacia|hasta)\\s+"),
+                    Regex("(?i)^(?:abre|abrir)\\s+(?:google\\s+)?maps\\s+y\\s+")
+                ).forEach { dest = dest.replace(it, "") }
+                dest = dest.trim().trimEnd('.', '!')
+                    .removeSuffix(" por favor").trim()
+                if (dest.isBlank() || dest.length < 3 ||
+                    normalizeText(dest) in listOf("google maps", "maps", "mapas")
+                ) {
+                    replyAndSpeak("¿A qué lugar quieres que cree la ruta?")
+                } else {
+                    val mode = when {
+                        lower.contains("caminando") || lower.contains("a pie") -> "w"
+                        lower.contains("transporte") || lower.contains("camión") ||
+                            lower.contains("camion") -> "r"
+                        lower.contains("bici") -> "b"
+                        else -> "d"
+                    }
+                    try {
+                        val intent = Intent(
+                            Intent.ACTION_VIEW,
+                            Uri.parse(
+                                "google.navigation:q=${Uri.encode(dest)}&mode=$mode"
+                            )
+                        ).apply {
+                            setPackage("com.google.android.apps.maps")
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                        context.startActivity(intent)
+                        replyAndSpeak("Creando la ruta a $dest en Google Maps.")
+                    } catch (e: Exception) {
+                        try {
+                            val web = Intent(
+                                Intent.ACTION_VIEW,
+                                Uri.parse(
+                                    "https://www.google.com/maps/dir/?api=1" +
+                                        "&destination=${Uri.encode(dest)}"
+                                )
+                            ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            context.startActivity(web)
+                            replyAndSpeak("Creando la ruta a $dest.")
+                        } catch (e2: Exception) {
+                            replyAndSpeak("No pude crear la ruta: ${e2.message}")
+                        }
+                    }
+                }
+                return
+            }
+            lower.contains("google maps") &&
+                (lower.contains("ruta") || lower.contains("llévame") ||
+                    lower.contains("llevame") || lower.contains("cómo llego") ||
+                    lower.contains("como llego")) -> {
+                val dest = trimmed
+                    .substringAfter(" a ", "")
+                    .substringAfter(" hacia ", "")
+                    .trim().trimEnd('.')
+                if (dest.isBlank() || dest.length < 3) {
+                    replyAndSpeak("¿A dónde quieres la ruta en Google Maps?")
+                } else {
+                    try {
+                        val intent = Intent(
+                            Intent.ACTION_VIEW,
+                            Uri.parse("google.navigation:q=${Uri.encode(dest)}")
+                        ).apply {
+                            setPackage("com.google.android.apps.maps")
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                        context.startActivity(intent)
+                        replyAndSpeak("Ruta en Google Maps hacia $dest.")
+                    } catch (e: Exception) {
+                        replyAndSpeak("No pude abrir Maps: ${e.message}")
+                    }
+                }
+                return
+            }
             lower.startsWith("llévame a ") || lower.startsWith("llevame a ") ||
                 lower.startsWith("navega a ") || lower.startsWith("cómo llego a ") ||
                 lower.startsWith("como llego a ") -> {
