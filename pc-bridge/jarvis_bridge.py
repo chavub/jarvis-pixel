@@ -15,7 +15,7 @@ Sin dependencias: solo la librería estándar de Python 3.
 Variables de entorno:
   JARVIS_PORT   puerto del puente (8765)
   OLLAMA_URL    URL de Ollama (http://127.0.0.1:11434)
-  JARVIS_MODEL  modelo por defecto (qwen2.5:3b)
+  JARVIS_MODEL  modelo por defecto (qwen2.5:1.5b)
   JARVIS_TOKEN  token opcional; si se define, el teléfono debe enviarlo
                 en la cabecera X-Jarvis-Token.
 """
@@ -31,7 +31,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 PORT = int(os.environ.get("JARVIS_PORT", "8765"))
 OLLAMA_URL = os.environ.get("OLLAMA_URL", "http://127.0.0.1:11434").rstrip("/")
-DEFAULT_MODEL = os.environ.get("JARVIS_MODEL", "qwen2.5:3b")
+DEFAULT_MODEL = os.environ.get("JARVIS_MODEL", "qwen2.5:1.5b")
 TOKEN = os.environ.get("JARVIS_TOKEN", "")
 
 # Memoria corta por sesión (teléfono, web, etc.)
@@ -73,7 +73,7 @@ def warmup(model):
             "model": model,
             "messages": [{"role": "user", "content": "hola"}],
             "stream": False,
-            "keep_alive": "30m",
+            "keep_alive": "60m",
             "options": {"num_predict": 1},
         }
         with ollama_request("/api/chat", payload, timeout=180) as resp:
@@ -259,11 +259,12 @@ class Handler(BaseHTTPRequestHandler):
             "model": model,
             "messages": messages,
             "stream": stream,
-            "keep_alive": "30m",
+            "keep_alive": "60m",
             "options": {
                 "temperature": 0.8,
-                "num_ctx": 2048,
-                "num_predict": 512,
+                "num_ctx": 1024,
+                "num_predict": 220,
+                "num_thread": os.cpu_count() or 4,
             },
         }
 

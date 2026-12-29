@@ -199,7 +199,7 @@ fun JarvisAssistantScreen() {
         mutableStateOf(prefs.getString("ollama_url", "http://192.168.1.100:8765").orEmpty())
     }
     var ollamaModel by remember {
-        mutableStateOf(prefs.getString("ollama_model", "qwen2.5:3b").orEmpty())
+        mutableStateOf(prefs.getString("ollama_model", "qwen2.5:1.5b").orEmpty())
     }
     var ollamaStatus by remember { mutableStateOf("") }
 
@@ -1910,7 +1910,7 @@ fun JarvisAssistantScreen() {
                 ollamaModel = it
                 saveOllamaSettings()
             },
-            label = { Text("Modelo (ej. qwen2.5:3b, ligero)") },
+            label = { Text("Modelo (ej. qwen2.5:1.5b, ligero)") },
             singleLine = true,
             modifier = Modifier.fillMaxWidth(),
             colors = OutlinedTextFieldDefaults.colors(
@@ -1975,7 +1975,7 @@ fun JarvisAssistantScreen() {
                     OllamaClient.testConnection(ollamaUrl)
                         .onSuccess { models ->
                             ollamaStatus = if (models.isEmpty()) {
-                                "Conectado, pero la PC no tiene modelos. Descarga uno con: ollama pull qwen2.5:3b"
+                                "Conectado, pero la PC no tiene modelos. Descarga uno con: ollama pull qwen2.5:1.5b"
                             } else {
                                 "Conectado. Modelos en tu PC: ${models.joinToString(", ")}"
                             }
@@ -2232,6 +2232,47 @@ fun JarvisCoreRing(
             ),
             radius = baseR * (0.34f + energy * 0.04f),
             center = c
+        )
+        // Filamentos de plasma núcleo -> anillos
+        for (i in 0 until 9) {
+            val a1 = Math.toRadians((angle * (0.8f + i * 0.13f) + i * 51.4f).toDouble())
+            val a2 = a1 + 0.6 + sin(angle * 0.05f + i) * 0.2
+            val r1 = baseR * 0.32f
+            val r2 = baseR * (0.64f + (i % 3) * 0.07f)
+            val path = androidx.compose.ui.graphics.Path().apply {
+                moveTo(c.x + (cos(a1) * r1).toFloat(), c.y + (sin(a1) * r1).toFloat())
+                val midA = (a1 + a2) / 2
+                val midR = (r1 + r2) / 2f
+                quadraticBezierTo(
+                    c.x + (cos(midA) * midR).toFloat(),
+                    c.y + (sin(midA) * midR).toFloat(),
+                    c.x + (cos(a2) * r2).toFloat(),
+                    c.y + (sin(a2) * r2).toFloat()
+                )
+            }
+            drawPath(
+                path = path,
+                color = amber.copy(alpha = 0.10f + energy * 0.22f),
+                style = Stroke(width = 1.8f + energy * 1.6f, cap = StrokeCap.Round)
+            )
+        }
+        // Destello de lente
+        drawLine(
+            color = pale.copy(alpha = 0.18f + energy * 0.25f),
+            start = Offset(c.x - baseR * 0.95f, c.y),
+            end = Offset(c.x + baseR * 0.95f, c.y),
+            strokeWidth = 2f,
+            cap = StrokeCap.Round
+        )
+        // Reflejo de vidrio superior
+        drawOval(
+            brush = Brush.radialGradient(
+                colors = listOf(Color.White.copy(alpha = 0.16f), Color.Transparent),
+                center = Offset(c.x - baseR * 0.30f, c.y - baseR * 0.55f),
+                radius = baseR * 0.8f
+            ),
+            topLeft = Offset(c.x - baseR * 0.85f, c.y - baseR * 1.0f),
+            size = Size(baseR * 1.4f, baseR * 0.85f)
         )
         drawCircle(
             color = Color.White.copy(alpha = 0.75f),

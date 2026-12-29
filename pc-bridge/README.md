@@ -13,7 +13,7 @@ cd jarvis-pixel/pc-bridge
 bash install-ubuntu.sh
 ```
 
-El instalador descarga el modelo `qwen2.5:3b` si falta, deja el puente
+El instalador descarga el modelo `qwen2.5:1.5b` si falta, deja el puente
 como servicio (arranca solo) y te muestra la dirección, por ejemplo
 `http://192.168.1.100:8765`.
 
@@ -35,5 +35,5 @@ el estado de Ollama, los modelos y probar preguntas con streaming.
   puerto abierto en tu red local es el 8765 del puente.
 - No abras ese puerto en tu router hacia internet. Para usarlo fuera de
   casa, mejor Tailscale en PC y teléfono y usar la IP de Tailscale.
-- Modelo más rápido en PC modesta: `JARVIS_MODEL=qwen2.5:3b bash install-ubuntu.sh`
+- Modelo más rápido en PC modesta: `JARVIS_MODEL=qwen2.5:1.5b bash install-ubuntu.sh`
 - Registro: `journalctl --user -u jarvis-bridge -f`

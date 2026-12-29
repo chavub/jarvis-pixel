@@ -114,7 +114,7 @@ object OllamaClient {
             val body = JSONObject().apply {
                 put("model", model.ifBlank { "qwen2.5:7b" })
                 put("stream", false)
-                put("keep_alive", "30m")
+                put("keep_alive", "60m")
                 put("session", "pixel")
                 put("system", systemPrompt)
                 put("prompt", userPrompt)
@@ -136,7 +136,7 @@ object OllamaClient {
                     "options",
                     JSONObject()
                         .put("temperature", 0.8)
-                        .put("num_predict", 512)
+                        .put("num_predict", 220)
                 )
             }
             OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use {
@@ -196,7 +196,7 @@ object OllamaClient {
             val body = JSONObject().apply {
                 put("model", model.ifBlank { "qwen2.5:7b" })
                 put("stream", true)
-                put("keep_alive", "30m")
+                put("keep_alive", "60m")
                 put("session", "pixel")
                 put("system", systemPrompt)
                 put("prompt", userPrompt)
@@ -218,8 +218,8 @@ object OllamaClient {
                     "options",
                     JSONObject()
                         .put("temperature", 0.8)
-                        .put("num_ctx", 4096)
-                        .put("num_predict", 512)
+                        .put("num_ctx", 1024)
+                        .put("num_predict", 220)
                 )
             }
             OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use {

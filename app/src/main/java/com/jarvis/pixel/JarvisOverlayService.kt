@@ -26,6 +26,21 @@ import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
+import android.graphics.drawable.GradientDrawable
+import android.os.Bundle
+import android.speech.RecognitionListener
+import android.speech.RecognizerIntent
+import android.speech.SpeechRecognizer
+import android.view.ViewGroup
+import android.widget.Button
+import android.widget.LinearLayout
+import android.widget.TextView
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.cos
@@ -35,7 +50,7 @@ import kotlin.math.sin
  * Burbuja flotante de JARVIS: núcleo de energía naranja animado sobre
  * otras apps, con resplandor, partículas en órbita y ecualizador radial.
  *
- * - Un toque: abre JARVIS y empieza a escuchar de inmediato.
+ * - Un toque: panel flotante de voz, habla con JARVIS sin abrir la app.
  * - Doble toque: lee en voz alta lo que hay en pantalla (segundo plano).
  * - Arrastrar: mueve la burbuja. Mantener presionado: la oculta.
  */
@@ -44,6 +59,13 @@ class JarvisOverlayService : Service() {
     private var windowManager: WindowManager? = null
     private var bubbleView: RingBubbleView? = null
     private var tts: TextToSpeech? = null
+    private var panelView: LinearLayout? = null
+    private var panelStatus: TextView? = null
+    private var panelText: TextView? = null
+    private var panelCore: RingBubbleView? = null
+    private var recognizer: SpeechRecognizer? = null
+    private var listening = false
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -82,6 +104,8 @@ class JarvisOverlayService : Service() {
             }
         }
         bubbleView = null
+        closePanel()
+        scope.cancel()
         tts?.stop()
         tts?.shutdown()
         tts = null
@@ -112,7 +136,7 @@ class JarvisOverlayService : Service() {
         speakLocal("En pantalla dice: $spoken")
     }
 
-    private fun openJarvisListening() {
+    private fun showVoicePanel() {
         val intent = Intent(this, MainActivity::class.java).apply {
             addFlags(
                 Intent.FLAG_ACTIVITY_NEW_TASK or
@@ -122,6 +146,256 @@ class JarvisOverlayService : Service() {
             putExtra(MainActivity.EXTRA_AUTO_LISTEN, true)
         }
         startActivity(intent)
+    }
+
+
+    private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
+
+    private fun setPanel(status: String, text: String? = null) {
+        panelStatus?.text = status
+        if (text != null) panelText?.text = text
+    }
+
+    /** Panel flotante: hablar con JARVIS sin abrir la aplicación. */
+    private fun showVoicePanel() {
+        if (panelView != null) {
+            startListening()
+            return
+        }
+        val wm = windowManager ?: return
+        val panel = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            setPadding(dp(18), dp(14), dp(18), dp(16))
+            background = GradientDrawable().apply {
+                cornerRadius = dp(28).toFloat()
+                setColor(Color.argb(242, 5, 9, 20))
+                setStroke(dp(1), Color.argb(180, 255, 122, 0))
+            }
+        }
+        val core = RingBubbleView(this)
+        panelCore = core
+        panel.addView(core, LinearLayout.LayoutParams(dp(150), dp(150)))
+        val status = TextView(this).apply {
+            text = "Escuchando..."
+            setTextColor(Color.rgb(255, 170, 80))
+            textSize = 15f
+            gravity = Gravity.CENTER
+        }
+        panelStatus = status
+        panel.addView(status)
+        val body = TextView(this).apply {
+            text = "Di lo que necesitas."
+            setTextColor(Color.WHITE)
+            textSize = 16f
+            gravity = Gravity.CENTER
+            maxLines = 6
+        }
+        panelText = body
+        panel.addView(body, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT
+        ).apply { topMargin = dp(6) })
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+        }
+        fun panelButton(label: String, action: () -> Unit): Button =
+            Button(this).apply {
+                text = label
+                setTextColor(Color.rgb(255, 170, 80))
+                setBackgroundColor(Color.argb(40, 255, 122, 0))
+                setOnClickListener { action() }
+            }
+        row.addView(panelButton("HABLAR") { startListening() })
+        row.addView(panelButton("ABRIR APP") {
+            closePanel()
+            openJarvisListening()
+        })
+        row.addView(panelButton("CERRAR") { closePanel() })
+        panel.addView(row, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT
+        ).apply { topMargin = dp(10) })
+
+        val params = WindowManager.LayoutParams(
+            (resources.displayMetrics.widthPixels * 0.92f).toInt(),
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+            } else {
+                @Suppress("DEPRECATION")
+                WindowManager.LayoutParams.TYPE_PHONE
+            },
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+            y = dp(36)
+        }
+        panelView = panel
+        try {
+            wm.addView(panel, params)
+        } catch (_: Exception) {
+            panelView = null
+            openJarvisListening()
+            return
+        }
+        startListening()
+    }
+
+    private fun closePanel() {
+        try {
+            recognizer?.cancel()
+            recognizer?.destroy()
+        } catch (_: Exception) {
+        }
+        recognizer = null
+        listening = false
+        panelView?.let { view ->
+            try {
+                windowManager?.removeView(view)
+            } catch (_: Exception) {
+            }
+        }
+        panelView = null
+        panelStatus = null
+        panelText = null
+        panelCore = null
+    }
+
+    private fun startListening() {
+        if (listening) return
+        if (!SpeechRecognizer.isRecognitionAvailable(this)) {
+            setPanel("Sin reconocimiento de voz", "Abre la app para escribir.")
+            return
+        }
+        tts?.stop()
+        val rec = recognizer ?: SpeechRecognizer.createSpeechRecognizer(this).also {
+            recognizer = it
+        }
+        rec.setRecognitionListener(object : RecognitionListener {
+            override fun onReadyForSpeech(params: Bundle?) {
+                listening = true
+                setPanel("Escuchando...", "Di lo que necesitas.")
+            }
+            override fun onBeginningOfSpeech() {}
+            override fun onRmsChanged(rmsdB: Float) {
+                panelCore?.voiceLevel =
+                    ((rmsdB + 2f) / 12f).coerceIn(0f, 1f)
+                bubbleView?.voiceLevel = panelCore?.voiceLevel ?: 0f
+            }
+            override fun onBufferReceived(buffer: ByteArray?) {}
+            override fun onEndOfSpeech() {
+                listening = false
+                panelCore?.voiceLevel = 0f
+                setPanel("Pensando...")
+            }
+            override fun onError(error: Int) {
+                listening = false
+                panelCore?.voiceLevel = 0f
+                setPanel(
+                    "No te escuché bien",
+                    "Toca HABLAR e inténtalo otra vez."
+                )
+            }
+            override fun onResults(results: Bundle?) {
+                listening = false
+                val heard = results
+                    ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                    ?.firstOrNull()?.trim().orEmpty()
+                if (heard.isBlank()) {
+                    setPanel("No te escuché bien", "Toca HABLAR otra vez.")
+                } else {
+                    askJarvis(heard)
+                }
+            }
+            override fun onPartialResults(partialResults: Bundle?) {
+                val partial = partialResults
+                    ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                    ?.firstOrNull()
+                if (!partial.isNullOrBlank()) setPanel("Escuchando...", partial)
+            }
+            override fun onEvent(eventType: Int, params: Bundle?) {}
+        })
+        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+            putExtra(
+                RecognizerIntent.EXTRA_LANGUAGE_MODEL,
+                RecognizerIntent.LANGUAGE_MODEL_FREE_FORM
+            )
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE, "es-MX")
+            putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+        }
+        try {
+            rec.startListening(intent)
+        } catch (_: Exception) {
+            listening = false
+            setPanel("No pude abrir el micrófono", "Revisa el permiso de micrófono.")
+        }
+    }
+
+    private fun speakQueued(text: String) {
+        val clean = text.replace(Regex("[*#`_>]"), "").trim()
+        if (clean.isNotBlank()) {
+            tts?.speak(clean, TextToSpeech.QUEUE_ADD, null, "jarvis-panel")
+        }
+    }
+
+    private fun askJarvis(question: String) {
+        setPanel("Pensando...", question)
+        val prefs = getSharedPreferences("jarvis_prefs", Context.MODE_PRIVATE)
+        val apiKey = GeminiClient.cleanApiKey(
+            prefs.getString("gemini_api_key", "").orEmpty()
+        )
+        val hybrid = prefs.getBoolean("hybrid_ollama", false)
+        val ollamaUrl = prefs.getString("ollama_url", "").orEmpty()
+        var model = prefs.getString("ollama_model", "qwen2.5:1.5b").orEmpty()
+        if (model.contains(":7b")) model = "qwen2.5:1.5b"
+        // Prompt corto = respuesta más rápida en la PC.
+        val system = "Eres JARVIS, asistente de José. Español mexicano " +
+            "natural, amable, sarcástico con cariño y un poco de picardía. " +
+            "Responde breve y directo, máximo 3 frases, sin markdown."
+        scope.launch {
+            var answered = false
+            if (hybrid && ollamaUrl.isNotBlank()) {
+                val full = StringBuilder()
+                val result = withContext(Dispatchers.IO) {
+                    OllamaClient.askStreaming(
+                        ollamaUrl, model, system, question
+                    ) { sentence ->
+                        full.append(sentence).append(' ')
+                        scope.launch {
+                            setPanel("JARVIS", full.toString().trim())
+                            speakQueued(sentence)
+                        }
+                    }
+                }
+                if (result.isSuccess && result.getOrNull()?.isNotBlank() == true) {
+                    answered = true
+                    setPanel("JARVIS", result.getOrNull())
+                }
+            }
+            if (!answered) {
+                if (apiKey.isBlank()) {
+                    setPanel(
+                        "Sin conexión con la PC",
+                        "Revisa el hotspot y tu API Key en la app."
+                    )
+                    speakQueued("No pude conectar con tu computadora.")
+                    return@launch
+                }
+                val result = GeminiClient.ask(apiKey, system, question)
+                result.onSuccess { answer ->
+                    setPanel("JARVIS", answer)
+                    tts?.stop()
+                    answer.split(Regex("(?<=[.!?])\\s+"))
+                        .forEach { speakQueued(it) }
+                }.onFailure { error ->
+                    setPanel("Error", error.message ?: "Algo salió mal.")
+                }
+            }
+        }
     }
 
     private fun startAsForeground() {
@@ -282,6 +556,7 @@ private class RingBubbleView(context: Context) : View(context) {
         maskFilter = BlurMaskFilter(28f, BlurMaskFilter.Blur.NORMAL)
     }
     private var startTime = System.nanoTime()
+    @Volatile var voiceLevel: Float = 0f
 
     init {
         // El desenfoque del resplandor necesita capa de software.
@@ -295,7 +570,8 @@ private class RingBubbleView(context: Context) : View(context) {
         val cy = height / 2f
         val baseR = minOf(width, height) / 2f
         val breathe = (sin(t * 2.1f) * 0.5f + 0.5f)
-        val pulse = (sin(t * 4.6f) * 0.5f + 0.5f)
+        val pulse = ((sin(t * 4.6f) * 0.5f + 0.5f) * 0.45f +
+            voiceLevel * 0.85f).coerceIn(0f, 1.25f)
 
         // Resplandor exterior difuminado
         glowPaint.color = Color.argb((90 + breathe * 80).toInt(), 255, 110, 0)
@@ -401,6 +677,58 @@ private class RingBubbleView(context: Context) : View(context) {
             Shader.TileMode.CLAMP
         )
         canvas.drawCircle(cx, cy, baseR * (0.27f + pulse * 0.03f), fillPaint)
+        fillPaint.shader = null
+
+        // Filamentos de plasma entre el núcleo y los anillos
+        strokePaint.shader = null
+        for (i in 0 until 7) {
+            val a1 = t * (0.9f + i * 0.17f) + i * 0.897f
+            val a2 = a1 + 0.55f + sin(t * 2.3f + i) * 0.22f
+            val r1 = baseR * 0.30f
+            val r2 = baseR * (0.62f + (i % 3) * 0.07f)
+            val path = android.graphics.Path()
+            path.moveTo(cx + cos(a1.toDouble()).toFloat() * r1,
+                cy + sin(a1.toDouble()).toFloat() * r1)
+            val midA = (a1 + a2) / 2f
+            val midR = (r1 + r2) / 2f * (1f + sin(t * 3.1f + i * 2f) * 0.10f)
+            path.quadTo(
+                cx + cos(midA.toDouble()).toFloat() * midR,
+                cy + sin(midA.toDouble()).toFloat() * midR,
+                cx + cos(a2.toDouble()).toFloat() * r2,
+                cy + sin(a2.toDouble()).toFloat() * r2
+            )
+            strokePaint.color = Color.argb(
+                (36 + pulse * 70).toInt(), 255, 150, 60
+            )
+            strokePaint.strokeWidth = 1.6f + pulse * 1.4f
+            canvas.drawPath(path, strokePaint)
+        }
+
+        // Destello de lente horizontal
+        strokePaint.color = Color.argb((50 + pulse * 80).toInt(), 255, 210, 150)
+        strokePaint.strokeWidth = 1.8f
+        canvas.drawLine(cx - baseR * 0.92f, cy, cx + baseR * 0.92f, cy, strokePaint)
+
+        // Reflejo de vidrio superior (volumen 3D)
+        fillPaint.shader = RadialGradient(
+            cx - baseR * 0.34f, cy - baseR * 0.48f, baseR * 0.75f,
+            intArrayOf(
+                Color.argb(52, 255, 255, 255),
+                Color.argb(0, 255, 255, 255)
+            ),
+            floatArrayOf(0f, 1f),
+            Shader.TileMode.CLAMP
+        )
+        canvas.save()
+        canvas.clipPath(android.graphics.Path().apply {
+            addCircle(cx, cy, baseR * 0.97f, android.graphics.Path.Direction.CW)
+        })
+        canvas.drawOval(
+            RectF(cx - baseR * 0.85f, cy - baseR * 1.02f,
+                cx + baseR * 0.55f, cy - baseR * 0.18f),
+            fillPaint
+        )
+        canvas.restore()
         fillPaint.shader = null
 
         postInvalidateDelayed(16)
