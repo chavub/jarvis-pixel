@@ -6,6 +6,8 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.media.AudioManager
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.os.Bundle
 import android.provider.Settings
 import android.speech.RecognitionListener
@@ -22,6 +24,7 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -44,14 +47,18 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -65,7 +72,9 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -78,7 +87,21 @@ import java.util.Locale
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        setContent { JarvisAssistantScreen() }
+        setContent {
+            // Tema oscuro: sin esto, Material usa el esquema claro y el texto
+            // de los campos sale oscuro sobre el fondo oscuro (ilegible).
+            MaterialTheme(
+                colorScheme = darkColorScheme(
+                    primary = Color(0xFF00E5FF),
+                    background = Color(0xFF040914),
+                    surface = Color(0xFF0A1D2F),
+                    onBackground = Color.White,
+                    onSurface = Color.White
+                )
+            ) {
+                JarvisAssistantScreen()
+            }
+        }
     }
 }
 
@@ -98,6 +121,8 @@ fun JarvisAssistantScreen() {
     var translateMode by remember { mutableStateOf(false) }
     var targetLang by remember { mutableStateOf("en-US") }
     var lastPhotoBase64 by remember { mutableStateOf<String?>(null) }
+    var lastPhotoBitmap by remember { mutableStateOf<android.graphics.Bitmap?>(null) }
+    var pendingPhotoAnalysis by remember { mutableStateOf(false) }
 
     var mediaVol by remember {
         mutableFloatStateOf(audioManager.getStreamVolume(AudioManager.STREAM_MUSIC).toFloat())
@@ -127,39 +152,36 @@ fun JarvisAssistantScreen() {
         tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "jarvis_utt")
     }
 
-    // Cámara: foto de vista previa que luego se manda a Gemini para analizarla.
+    // Apoyo visual: se abre la app de cámara del teléfono (no requiere el
+    // permiso CAMERA porque la foto la toma la app de cámara) y al volver,
+    // la foto se manda automáticamente a Gemini para que la describa.
     val cameraLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.TakePicturePreview()
     ) { bitmap ->
         if (bitmap != null) {
             val out = java.io.ByteArrayOutputStream()
-            bitmap.compress(android.graphics.Bitmap.CompressFormat.JPEG, 75, out)
+            bitmap.compress(android.graphics.Bitmap.CompressFormat.JPEG, 80, out)
+            lastPhotoBitmap = bitmap
             lastPhotoBase64 =
                 android.util.Base64.encodeToString(out.toByteArray(), android.util.Base64.NO_WRAP)
             statusText = "CAPTURA LISTA PARA ANALIZAR"
-            replyText = "Foto lista. Pregúntame qué se ve o dime qué quieres saber de la foto."
+            if (apiKey.isBlank()) {
+                replyText = "Foto lista. Pega tu Gemini API Key abajo y pregúntame qué se ve."
+            } else {
+                replyText = "Foto lista. Analizando lo que se ve..."
+                pendingPhotoAnalysis = true
+            }
         } else {
             statusText = "CAPTURA CANCELADA"
         }
     }
 
-    val cameraPermissionLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.RequestPermission()
-    ) { granted ->
-        if (granted) {
-            cameraLauncher.launch(null)
-        } else {
-            statusText = "PERMISO DE CÁMARA DENEGADO"
-        }
-    }
-
     fun openCamera() {
-        val hasPerm = ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
-            PackageManager.PERMISSION_GRANTED
-        if (hasPerm) {
+        try {
             cameraLauncher.launch(null)
-        } else {
-            cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+        } catch (e: Exception) {
+            statusText = "CÁMARA NO DISPONIBLE"
+            replyText = "No pude abrir la cámara: ${e.message}"
         }
     }
 
@@ -233,6 +255,19 @@ fun JarvisAssistantScreen() {
             }
         }
 
+        // Sin internet no hay Gemini: avisar claro en vez de fallar en silencio.
+        val connectivity =
+            context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+        val capabilities = connectivity?.getNetworkCapabilities(connectivity.activeNetwork)
+        val hasInternet = capabilities?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true &&
+            capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+        if (!hasInternet) {
+            statusText = "SIN INTERNET"
+            replyText = "No tengo conexión a internet. Revisa tu Wi-Fi o datos móviles e inténtalo de nuevo."
+            speak(replyText)
+            return
+        }
+
         statusText = "PROCESANDO..."
         val photo = lastPhotoBase64
         val aiPrompt = if (lower.contains("qué ves") || lower.contains("que ves")) {
@@ -257,6 +292,14 @@ fun JarvisAssistantScreen() {
                 replyText = "Error: ${err.message}"
                 statusText = "ERROR DE RED/API"
             }
+        }
+    }
+
+    // Al volver de la cámara, analizar la foto sin esperar otra orden.
+    LaunchedEffect(pendingPhotoAnalysis) {
+        if (pendingPhotoAnalysis && lastPhotoBase64 != null) {
+            pendingPhotoAnalysis = false
+            runCommandOrAi("qué ves")
         }
     }
 
@@ -313,6 +356,22 @@ fun JarvisAssistantScreen() {
     val cyan = Color(0xFF00E5FF)
     val darkBg = Color(0xFF040914)
 
+    // Campos de texto legibles: fondo oscuro sólido, letras blancas y
+    // borde/etiqueta en cian, tanto al escribir la pregunta como la API Key.
+    val fieldColors = OutlinedTextFieldDefaults.colors(
+        focusedContainerColor = Color(0xFF0A1D2F),
+        unfocusedContainerColor = Color(0xFF0A1D2F),
+        focusedTextColor = Color.White,
+        unfocusedTextColor = Color.White,
+        cursorColor = cyan,
+        focusedBorderColor = cyan,
+        unfocusedBorderColor = cyan.copy(alpha = 0.55f),
+        focusedLabelColor = cyan,
+        unfocusedLabelColor = cyan.copy(alpha = 0.85f),
+        focusedPlaceholderColor = Color.White.copy(alpha = 0.55f),
+        unfocusedPlaceholderColor = Color.White.copy(alpha = 0.55f)
+    )
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -352,9 +411,28 @@ fun JarvisAssistantScreen() {
 
         Spacer(modifier = Modifier.height(8.dp))
 
-        // Cámara: toma una foto para que JARVIS la analice
+        // Apoyo visual: toma una foto y JARVIS describe lo que se ve
         OutlinedButton(onClick = { openCamera() }) {
             Text("VER CON CÁMARA", color = cyan, fontSize = 12.sp)
+        }
+        Text(
+            text = "Apoyo visual: toma una foto y te describo lo que se ve.",
+            color = Color.White.copy(alpha = 0.75f),
+            fontSize = 11.sp
+        )
+
+        // Miniatura de la última foto capturada
+        lastPhotoBitmap?.let { bitmap ->
+            Spacer(modifier = Modifier.height(10.dp))
+            Image(
+                bitmap = bitmap.asImageBitmap(),
+                contentDescription = "Última foto capturada",
+                contentScale = ContentScale.Crop,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(190.dp)
+                    .background(Color(0xFF0A1D2F), RoundedCornerShape(14.dp))
+            )
         }
 
         Spacer(modifier = Modifier.height(12.dp))
@@ -379,7 +457,9 @@ fun JarvisAssistantScreen() {
         OutlinedTextField(
             value = promptText,
             onValueChange = { promptText = it },
-            label = { Text("Orden o pregunta", color = cyan.copy(alpha = 0.8f)) },
+            label = { Text("Orden o pregunta") },
+            placeholder = { Text("Escribe aquí tu pregunta...") },
+            colors = fieldColors,
             modifier = Modifier.fillMaxWidth(),
             singleLine = false
         )
@@ -466,7 +546,9 @@ fun JarvisAssistantScreen() {
                 apiKey = it
                 prefs.edit().putString("gemini_api_key", it).apply()
             },
-            label = { Text("Gemini API Key", color = cyan.copy(alpha = 0.8f)) },
+            label = { Text("Gemini API Key") },
+            placeholder = { Text("Pega aquí tu clave de Gemini") },
+            colors = fieldColors,
             singleLine = true,
             modifier = Modifier.fillMaxWidth()
         )

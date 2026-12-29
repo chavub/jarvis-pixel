@@ -28,11 +28,14 @@ object GeminiClient {
             return@withContext Result.failure(IllegalArgumentException("Falta tu API Key de Gemini"))
         }
         try {
+            // La clave va en la cabecera x-goog-api-key; el parámetro ?key=
+            // en la URL ya no es aceptado por la API de Gemini.
             val endpoint =
-                "https://generativelanguage.googleapis.com/v1beta/models/$MODEL:generateContent?key=${apiKey.trim()}"
+                "https://generativelanguage.googleapis.com/v1beta/models/$MODEL:generateContent"
             val conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
                 requestMethod = "POST"
                 setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                setRequestProperty("x-goog-api-key", apiKey.trim())
                 doOutput = true
                 connectTimeout = 20000
                 readTimeout = 30000
@@ -61,7 +64,9 @@ object GeminiClient {
                 put(
                     "contents",
                     JSONArray().put(
-                        JSONObject().put("parts", parts)
+                        JSONObject()
+                            .put("role", "user")
+                            .put("parts", parts)
                     )
                 )
             }
