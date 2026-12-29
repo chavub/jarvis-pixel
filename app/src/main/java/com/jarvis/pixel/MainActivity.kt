@@ -1646,8 +1646,7 @@ fun JarvisAssistantScreen() {
 
         Spacer(modifier = Modifier.height(8.dp))
 
-        if (!showSettings) {
-            Row(
+        Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
@@ -1669,11 +1668,9 @@ fun JarvisAssistantScreen() {
                 color = Color.White.copy(alpha = 0.75f),
                 fontSize = 11.sp
             )
-        }
 
         Spacer(modifier = Modifier.height(8.dp))
 
-        if (showSettings) {
         // Ubicación y clima en tiempo real
         OutlinedButton(onClick = { requestLocationAndWeather("both") }) {
             Text("UBICACIÓN Y CLIMA", color = cyan, fontSize = 12.sp)
@@ -1718,7 +1715,6 @@ fun JarvisAssistantScreen() {
             }
         }
 
-        }
         // Miniatura de la última foto capturada
         lastPhotoBitmap?.let { bitmap ->
             Spacer(modifier = Modifier.height(10.dp))
@@ -1735,7 +1731,6 @@ fun JarvisAssistantScreen() {
 
         Spacer(modifier = Modifier.height(12.dp))
 
-        if (!showSettings) {
         // Respuesta actual
         Surface(
             color = Color(0xFF0A1D2F),
@@ -1771,8 +1766,6 @@ fun JarvisAssistantScreen() {
             Text("ENVIAR", color = darkBg, fontWeight = FontWeight.Bold)
         }
 
-        }
-        if (showSettings) {
         Spacer(modifier = Modifier.height(12.dp))
 
         // Traductor rápido
@@ -2158,7 +2151,6 @@ fun JarvisAssistantScreen() {
             replyText = "Historial borrado. Empezamos de cero."
         }) {
             Text("BORRAR HISTORIAL DE CONVERSACIÓN", color = Color(0xFFFF7A00), fontSize = 12.sp)
-        }
         }
     }
 }
