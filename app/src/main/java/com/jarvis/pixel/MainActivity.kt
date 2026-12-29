@@ -205,6 +205,94 @@ fun JarvisAssistantScreen() {
     var ollamaStatus by remember { mutableStateOf("") }
     var showSettings by remember { mutableStateOf(false) }
 
+    // Módulo de aprendizaje: JARVIS aprende de José y su personalidad.
+    var learnEnabled by remember {
+        mutableStateOf(prefs.getBoolean("learn_enabled", true))
+    }
+    var userProfile by remember {
+        val loaded = mutableListOf<String>()
+        try {
+            val arr = org.json.JSONArray(
+                prefs.getString("user_profile", "[]") ?: "[]"
+            )
+            for (i in 0 until arr.length()) loaded.add(arr.getString(i))
+        } catch (_: Exception) {
+        }
+        mutableStateOf<List<String>>(loaded)
+    }
+    // Solo mi voz: huella vocal registrada de José.
+    var onlyMyVoice by remember {
+        mutableStateOf(prefs.getBoolean("only_my_voice", false))
+    }
+    var voiceEnrolled by remember {
+        mutableStateOf(prefs.getString("voice_print", "").orEmpty().isNotBlank())
+    }
+    var voiceStatus by remember { mutableStateOf("") }
+
+    fun saveProfile() {
+        val arr = org.json.JSONArray()
+        userProfile.forEach { arr.put(it) }
+        prefs.edit().putString("user_profile", arr.toString()).apply()
+    }
+    fun profilePrompt(): String =
+        if (userProfile.isEmpty()) ""
+        else " Lo que has aprendido de José: " +
+            userProfile.joinToString("; ") +
+            ". Úsalo para personalizar respuestas y anticiparte, sin " +
+            "recitarlo como lista."
+    fun learnFact(fact: String) {
+        val clean = fact.trim().trimEnd('.')
+        if (clean.length < 8 || clean.length > 140) return
+        if (userProfile.any { it.equals(clean, ignoreCase = true) }) return
+        userProfile = (userProfile + clean).takeLast(40)
+        saveProfile()
+    }
+    fun learnFromMessage(message: String) {
+        if (!learnEnabled) return
+        val lower = message.lowercase()
+        // Aprendizaje local inmediato de gustos y datos declarados.
+        listOf(
+            "me gusta ", "me encanta ", "prefiero ", "odio ",
+            "no me gusta ", "mi comida favorita es ", "trabajo en ",
+            "vivo en ", "me llamo ", "mi nombre es "
+        ).forEach { marker ->
+            val idx = lower.indexOf(marker)
+            if (idx >= 0) {
+                learnFact("José dijo: " + message.substring(idx).take(100))
+            }
+        }
+        // Extracción con Gemini en segundo plano (personalidad, rutinas,
+        // gustos, familia, trabajo, forma de hablar).
+        if (apiKey.isNotBlank() && message.length > 25) {
+            scope.launch {
+                val res = GeminiClient.ask(
+                    apiKey,
+                    "Extrae datos duraderos sobre José y su personalidad " +
+                        "del mensaje: gustos, rutinas, trabajo, familia, " +
+                        "preferencias, forma de ser. Responde SOLO un JSON " +
+                        "array de frases cortas en español, máximo 3. Si no " +
+                        "hay nada duradero, responde [].",
+                    message
+                )
+                res.onSuccess { out ->
+                    try {
+                        val start = out.indexOf('[')
+                        val end = out.lastIndexOf(']')
+                        if (start >= 0 && end > start) {
+                            val arr = org.json.JSONArray(
+                                out.substring(start, end + 1)
+                            )
+                            for (i in 0 until arr.length()) {
+                                learnFact(arr.getString(i))
+                            }
+                        }
+                    } catch (_: Exception) {
+                    }
+                }
+            }
+        }
+    }
+
     // Historial de conversación persistente: JARVIS recuerda el hilo
     // (como Gemini) para continuar tareas y confirmaciones con "sí".
     var chatHistory by remember {
@@ -1442,7 +1530,8 @@ fun JarvisAssistantScreen() {
                     "preciso y con un toque de ingenio. Habla en español de México, " +
                     "natural y fluido, como una conversación real, nada robótico ni acartonado. " +
                     "Frases cortas y claras, pensado para escucharse en voz alta: " +
-                    "sin listas largas ni URLs. " + personalityPrompt() + " " +
+                    "sin listas largas ni URLs. " + personalityPrompt() +
+                    profilePrompt() + " " +
                     "Fecha y hora actuales: $now.$locationContext " +
                     "Si la pregunta requiere datos actuales (noticias, precios, horarios, " +
                     "tráfico, eventos), usa la búsqueda en internet y responde con el dato " +
@@ -1500,6 +1589,7 @@ fun JarvisAssistantScreen() {
             res.onSuccess { out ->
                 rememberTurn("user", aiPrompt)
                 rememberTurn("assistant", out)
+                learnFromMessage(aiPrompt)
                 replyText = out
                 statusText = "LISTO"
                 if (!spokeStreaming) speak(out)
@@ -1518,11 +1608,91 @@ fun JarvisAssistantScreen() {
         }
     }
 
+    fun enrollVoice() {
+        val hasPerm = ContextCompat.checkSelfPermission(
+            context, Manifest.permission.RECORD_AUDIO
+        ) == PackageManager.PERMISSION_GRANTED
+        if (!hasPerm) {
+            micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+            return
+        }
+        scope.launch {
+            val vectors = mutableListOf<FloatArray>()
+            for (sample in 1..3) {
+                voiceStatus = "Muestra $sample de 3: di «Hola JARVIS, soy José»"
+                statusText = "GRABANDO TU VOZ $sample/3"
+                speak("Di: Hola JARVIS, soy José")
+                kotlinx.coroutines.delay(1600)
+                val recording = withContext(Dispatchers.IO) {
+                    VoicePrint.record(maxSeconds = 5, stopOnSilence = true)
+                }
+                if (recording == null) {
+                    voiceStatus = "No escuché la muestra $sample. Inténtalo otra vez."
+                    return@launch
+                }
+                vectors.add(VoicePrint.features(recording.pcm))
+            }
+            val print = VoicePrint.average(vectors)
+            prefs.edit().putString("voice_print", VoicePrint.encode(print)).apply()
+            voiceEnrolled = true
+            onlyMyVoice = true
+            prefs.edit().putBoolean("only_my_voice", true).apply()
+            voiceStatus = "Tu voz quedó registrada. Solo responderé a tu voz."
+            statusText = "VOZ REGISTRADA"
+            speak("Tu voz quedó registrada, José. Solo responderé a tu voz.")
+        }
+    }
+
+    fun recordVerifyAndTranscribe() {
+        scope.launch {
+            isListening = true
+            statusText = "ESCUCHANDO TU VOZ..."
+            val recording = withContext(Dispatchers.IO) {
+                VoicePrint.record(maxSeconds = 10, stopOnSilence = true)
+            }
+            isListening = false
+            if (recording == null) {
+                statusText = "NO TE ESCUCHÉ"
+                replyText = "No escuché nada. Toca el botón y habla."
+                return@launch
+            }
+            val enrolled = VoicePrint.decode(
+                prefs.getString("voice_print", "").orEmpty()
+            )
+            val similarity = VoicePrint.similarity(
+                VoicePrint.features(recording.pcm), enrolled
+            )
+            voiceStatus = "Parecido con tu voz: ${(similarity * 100).toInt()}%"
+            if (similarity < 0.72f) {
+                statusText = "VOZ NO RECONOCIDA"
+                replyText = "Esa no es la voz de José. No respondo."
+                speak("Esa no es la voz de José.")
+                return@launch
+            }
+            statusText = "TRANSCRIBIENDO..."
+            val res = GeminiClient.transcribeAudio(apiKey, recording.wavBase64)
+            res.onSuccess { text ->
+                val clean = text.trim()
+                if (clean.isNotBlank()) {
+                    promptText = clean
+                    runCommandOrAi(clean)
+                }
+            }.onFailure { err ->
+                replyText = "No pude transcribir: ${err.message}"
+                statusText = "ERROR"
+            }
+        }
+    }
+
     fun startVoiceRecognition() {
         val hasPerm = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
             PackageManager.PERMISSION_GRANTED
         if (!hasPerm) {
             micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+            return
+        }
+        if (onlyMyVoice && voiceEnrolled) {
+            recordVerifyAndTranscribe()
             return
         }
         if (!SpeechRecognizer.isRecognitionAvailable(context)) {
@@ -2195,6 +2365,84 @@ fun JarvisAssistantScreen() {
                 androidx.compose.ui.text.input.PasswordVisualTransformation(),
             modifier = Modifier.fillMaxWidth()
         )
+        Spacer(modifier = Modifier.height(16.dp))
+        Text(
+            "APRENDIZAJE Y TU VOZ",
+            color = Color(0xFFFF7A00),
+            fontSize = 14.sp,
+            fontWeight = FontWeight.Bold
+        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text("Aprender de mí", color = Color.White, fontSize = 13.sp)
+            Switch(
+                checked = learnEnabled,
+                onCheckedChange = {
+                    learnEnabled = it
+                    prefs.edit().putBoolean("learn_enabled", it).apply()
+                }
+            )
+        }
+        Text(
+            if (userProfile.isEmpty()) {
+                "Aún no he aprendido nada de ti. Platica conmigo y voy " +
+                    "guardando tus gustos, rutinas y personalidad."
+            } else {
+                "Lo que he aprendido de ti:\n" +
+                    userProfile.joinToString("\n") { "• $it" }
+            },
+            color = Color.White.copy(alpha = 0.85f),
+            fontSize = 12.sp
+        )
+        OutlinedButton(onClick = {
+            userProfile = emptyList()
+            saveProfile()
+        }) {
+            Text("BORRAR LO APRENDIDO", color = Color(0xFFFF7A00), fontSize = 12.sp)
+        }
+        Spacer(modifier = Modifier.height(8.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text("Solo mi voz", color = Color.White, fontSize = 13.sp)
+            Switch(
+                checked = onlyMyVoice,
+                onCheckedChange = {
+                    onlyMyVoice = it
+                    prefs.edit().putBoolean("only_my_voice", it).apply()
+                }
+            )
+        }
+        Text(
+            if (voiceEnrolled) {
+                "Tu huella de voz está registrada. Con «Solo mi voz» " +
+                    "activado, verifico que seas tú antes de responder."
+            } else {
+                "Registra tu voz con 3 muestras para que JARVIS solo " +
+                    "responda cuando hables tú."
+            },
+            color = Color.White.copy(alpha = 0.85f),
+            fontSize = 12.sp
+        )
+        if (voiceStatus.isNotBlank()) {
+            Text(voiceStatus, color = cyan, fontSize = 12.sp)
+        }
+        Button(
+            onClick = { enrollVoice() },
+            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFFF7A00)),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text(
+                if (voiceEnrolled) "VOLVER A REGISTRAR MI VOZ" else "REGISTRAR MI VOZ",
+                color = Color(0xFF1A0D00),
+                fontWeight = FontWeight.Bold
+            )
+        }
         Spacer(modifier = Modifier.height(12.dp))
         OutlinedButton(onClick = {
             chatHistory = emptyList()

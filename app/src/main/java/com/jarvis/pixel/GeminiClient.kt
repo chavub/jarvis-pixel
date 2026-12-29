@@ -36,13 +36,27 @@ object GeminiClient {
         userPrompt: String
     ): Result<String> = askWithImage(apiKey, systemPrompt, userPrompt, null)
 
+    /** Transcribe audio WAV (para el modo "solo mi voz"). */
+    suspend fun transcribeAudio(apiKey: String, wavBase64: String): Result<String> =
+        askWithImage(
+            apiKey,
+            "Transcribe el audio en español de México. Responde SOLO la " +
+                "transcripción exacta, sin comillas ni explicación.",
+            "Transcribe este audio.",
+            wavBase64,
+            useGoogleSearch = false,
+            history = emptyList(),
+            mediaMimeType = "audio/wav"
+        )
+
     suspend fun askWithImage(
         apiKey: String,
         systemPrompt: String,
         userPrompt: String,
         imageBase64: String?,
         useGoogleSearch: Boolean = false,
-        history: List<Pair<String, String>> = emptyList()
+        history: List<Pair<String, String>> = emptyList(),
+        mediaMimeType: String = "image/jpeg"
     ): Result<String> = withContext(Dispatchers.IO) {
         val cleanKey = cleanApiKey(apiKey)
         if (cleanKey.isBlank() || cleanKey.contains("git") ||
@@ -62,7 +76,7 @@ object GeminiClient {
 
         for ((model, withSearch) in attempts) {
             try {
-                val text = requestOnce(model, cleanKey, systemPrompt, userPrompt, imageBase64, withSearch, history)
+                val text = requestOnce(model, cleanKey, systemPrompt, userPrompt, imageBase64, withSearch, history, mediaMimeType)
                 if (text.isNotBlank()) return@withContext Result.success(text)
                 lastError = IllegalStateException("Gemini respondió vacío")
             } catch (e: Exception) {
@@ -101,7 +115,8 @@ object GeminiClient {
         userPrompt: String,
         imageBase64: String?,
         useGoogleSearch: Boolean,
-        history: List<Pair<String, String>> = emptyList()
+        history: List<Pair<String, String>> = emptyList(),
+        mediaMimeType: String = "image/jpeg"
     ): String {
         val endpoint =
             "https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent"
@@ -118,7 +133,7 @@ object GeminiClient {
             parts.put(
                 JSONObject().put(
                     "inlineData",
-                    JSONObject().put("mimeType", "image/jpeg").put("data", imageBase64)
+                    JSONObject().put("mimeType", mediaMimeType).put("data", imageBase64)
                 )
             )
         }
