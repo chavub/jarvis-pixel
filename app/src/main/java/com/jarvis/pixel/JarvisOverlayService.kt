@@ -136,7 +136,7 @@ class JarvisOverlayService : Service() {
         speakLocal("En pantalla dice: $spoken")
     }
 
-    private fun showVoicePanel() {
+    private fun openJarvisListening() {
         val intent = Intent(this, MainActivity::class.java).apply {
             addFlags(
                 Intent.FLAG_ACTIVITY_NEW_TASK or
