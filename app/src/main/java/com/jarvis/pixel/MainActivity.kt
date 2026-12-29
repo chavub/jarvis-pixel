@@ -1927,23 +1927,14 @@ fun JarvisAssistantScreen() {
         Spacer(modifier = Modifier.height(8.dp))
         Button(
             onClick = {
-                val connectivity = context.getSystemService(
-                    Context.CONNECTIVITY_SERVICE
-                ) as? ConnectivityManager
-                val caps = connectivity?.getNetworkCapabilities(
-                    connectivity.activeNetwork
-                )
-                val onWifi = caps?.hasTransport(
-                    NetworkCapabilities.TRANSPORT_WIFI
-                ) == true
-                if (!onWifi) {
-                    ollamaStatus = "Estás en datos móviles, no en Wi-Fi. " +
-                        "Conéctate al Wi-Fi de tu casa, el mismo de la computadora, " +
-                        "y vuelve a buscar."
-                    speak("Conéctate primero al Wi-Fi de tu casa.")
+                if (!OllamaClient.hasLocalNetwork()) {
+                    ollamaStatus = "No detecto red local. Conéctate al Wi-Fi " +
+                        "de tu casa o enciende el hotspot del teléfono con la " +
+                        "computadora conectada a él, y vuelve a buscar."
+                    speak("Conéctate al Wi-Fi o enciende el hotspot.")
                     return@Button
                 }
-                ollamaStatus = "Buscando tu computadora en la red Wi-Fi..."
+                ollamaStatus = "Buscando tu computadora en la red local..."
                 scope.launch {
                     val found = OllamaClient.discoverBridge()
                     if (found != null) {
@@ -1972,20 +1963,11 @@ fun JarvisAssistantScreen() {
         Spacer(modifier = Modifier.height(8.dp))
         OutlinedButton(
             onClick = {
-                val connectivity = context.getSystemService(
-                    Context.CONNECTIVITY_SERVICE
-                ) as? ConnectivityManager
-                val caps = connectivity?.getNetworkCapabilities(
-                    connectivity.activeNetwork
-                )
-                val onWifi = caps?.hasTransport(
-                    NetworkCapabilities.TRANSPORT_WIFI
-                ) == true
-                if (!onWifi) {
-                    ollamaStatus = "Estás en datos móviles (LTE), no en el Wi-Fi " +
-                        "de tu casa. Así el teléfono no puede ver a tu computadora. " +
-                        "Conéctate al mismo Wi-Fi de la PC y prueba otra vez."
-                    speak("Estás en datos móviles. Conéctate al Wi-Fi de tu casa.")
+                if (!OllamaClient.hasLocalNetwork()) {
+                    ollamaStatus = "No detecto red local. La computadora debe " +
+                        "estar en el mismo Wi-Fi que el teléfono, o conectada " +
+                        "al hotspot que comparte tu teléfono."
+                    speak("No detecto la red local con tu computadora.")
                     return@OutlinedButton
                 }
                 ollamaStatus = "Probando conexión con tu computadora..."

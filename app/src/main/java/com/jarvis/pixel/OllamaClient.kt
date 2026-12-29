@@ -329,4 +329,20 @@ object OllamaClient {
             jobs.mapNotNull { it.await() }.firstOrNull()
         }
     }
+
+    /**
+     * ¿Hay una red local donde pueda estar la PC? Vale el Wi-Fi de casa
+     * y también el hotspot: cuando el teléfono comparte internet, él crea
+     * la red local y la PC se conecta a él, aunque la salida sea LTE.
+     */
+    fun hasLocalNetwork(): Boolean {
+        return try {
+            java.net.NetworkInterface.getNetworkInterfaces().toList()
+                .filter { it.isUp && !it.isLoopback }
+                .flatMap { it.inetAddresses.toList() }
+                .any { it is java.net.Inet4Address && it.isSiteLocalAddress }
+        } catch (_: Exception) {
+            false
+        }
+    }
 }
