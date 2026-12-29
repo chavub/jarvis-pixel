@@ -1065,19 +1065,29 @@ fun JarvisAssistantScreen() {
 
     // --- Control de aplicaciones ---
     fun openAppByName(appName: String): Boolean {
-        val wanted = normalizeText(appName)
-            .removePrefix("la ").removePrefix("el ").removePrefix("app ").trim()
+        var wanted = normalizeText(appName)
+            .replace(Regex("\\b(por favor|porfavor|jarvis)\\b"), "")
+            .replace(Regex("^(abre|abrir|inicia|lanza)\\s+"), "")
+            .replace(Regex("^(la|el|una|un)\\s+"), "")
+            .replace(Regex("^(app|aplicacion)\\s+"), "")
+            .replace(Regex("^(la|el)\\s+"), "")
+            .trim().trimEnd('.', '!', '?')
         if (wanted.isBlank()) return false
         val known = mapOf(
             "spotify" to "com.spotify.music",
             "whatsapp" to "com.whatsapp",
+            "whatsapp business" to "com.whatsapp.w4b",
+            "wa business" to "com.whatsapp.w4b",
             "youtube" to "com.google.android.youtube",
             "gmail" to "com.google.android.gm",
+            "correo" to "com.google.android.gm",
             "maps" to "com.google.android.apps.maps",
+            "mapas" to "com.google.android.apps.maps",
             "chrome" to "com.android.chrome",
             "telegram" to "org.telegram.messenger",
             "instagram" to "com.instagram.android",
             "facebook" to "com.facebook.katana",
+            "messenger" to "com.facebook.orca",
             "tiktok" to "com.zhiliaoapp.musically",
             "netflix" to "com.netflix.mediaclient",
             "camara" to "com.google.android.GoogleCamera",
@@ -1089,33 +1099,72 @@ fun JarvisAssistantScreen() {
             "reloj" to "com.google.android.deskclock",
             "calculadora" to "com.google.android.calculator",
             "archivos" to "com.google.android.apps.nbu.files",
+            "files" to "com.google.android.apps.nbu.files",
             "drive" to "com.google.android.apps.docs",
             "calendario" to "com.google.android.calendar",
             "contactos" to "com.google.android.contacts",
             "gemini" to "com.google.android.apps.bard",
             "play store" to "com.android.vending",
+            "tienda" to "com.android.vending",
             "waze" to "com.waze",
             "amazon" to "com.amazon.mShop.android.shopping",
             "mercado libre" to "com.mercadolibre",
-            "bbva" to "com.bancomer.mbanking"
+            "bbva" to "com.bancomer.mbanking",
+            "x" to "com.twitter.android",
+            "twitter" to "com.twitter.android"
         )
         val pm = context.packageManager
         fun launch(pkg: String): Boolean {
-            val intent = pm.getLaunchIntentForPackage(pkg) ?: return false
-            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            context.startActivity(intent)
-            return true
+            return try {
+                val intent = pm.getLaunchIntentForPackage(pkg) ?: return false
+                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                context.startActivity(intent)
+                true
+            } catch (_: Exception) {
+                false
+            }
         }
         known[wanted]?.let { if (launch(it)) return true }
-        // Buscar entre todas las apps instaladas por su nombre visible.
+        // Alias parcial: "spotify por favor", "whatsapp business", etc.
+        known.entries.firstOrNull { wanted.startsWith(it.key) }
+            ?.let { if (launch(it.value)) return true }
         return try {
-            val apps = pm.getInstalledApplications(0)
-            val match = apps.firstOrNull {
-                normalizeText(pm.getApplicationLabel(it).toString()) == wanted
-            } ?: apps.firstOrNull {
-                normalizeText(pm.getApplicationLabel(it).toString()).contains(wanted)
+            // Apps con icono en el lanzador: siempre visibles y abribles.
+            val launcherIntent = Intent(Intent.ACTION_MAIN)
+                .addCategory(Intent.CATEGORY_LAUNCHER)
+            val launchables = pm.queryIntentActivities(launcherIntent, 0)
+            fun labelOf(info: android.content.pm.ResolveInfo): String =
+                normalizeText(info.loadLabel(pm).toString())
+            val wantedTokens = wanted.split(" ").filter { it.length > 2 }
+            val match = launchables.firstOrNull { labelOf(it) == wanted }
+                ?: launchables.firstOrNull { labelOf(it).startsWith(wanted) }
+                ?: launchables.firstOrNull { labelOf(it).contains(wanted) }
+                ?: launchables.firstOrNull { info ->
+                    wantedTokens.isNotEmpty() &&
+                        wantedTokens.all { labelOf(info).contains(it) }
+                }
+                ?: launchables.firstOrNull { info ->
+                    normalizeText(info.activityInfo.packageName).contains(wanted)
+                }
+            if (match != null) {
+                val intent = Intent(Intent.ACTION_MAIN).apply {
+                    addCategory(Intent.CATEGORY_LAUNCHER)
+                    setClassName(
+                        match.activityInfo.packageName,
+                        match.activityInfo.name
+                    )
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                context.startActivity(intent)
+                true
+            } else {
+                val apps = pm.getInstalledApplications(0)
+                val appMatch = apps.firstOrNull {
+                    normalizeText(pm.getApplicationLabel(it).toString())
+                        .contains(wanted)
+                }
+                appMatch != null && launch(appMatch.packageName)
             }
-            match != null && launch(match.packageName)
         } catch (_: Exception) {
             false
         }
