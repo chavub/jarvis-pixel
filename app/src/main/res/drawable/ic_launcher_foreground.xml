@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Logo JARVIS: anillos naranjas de voz sobre fondo oscuro, con un punto cian. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Anillo exterior -->
+    <path
+        android:pathData="M54,16 a38,38 0 1,0 0.1,0"
+        android:strokeWidth="5"
+        android:strokeColor="#FF5500"
+        android:strokeLineCap="round"
+        android:fillColor="#00000000" />
+
+    <!-- Anillo medio, abierto -->
+    <path
+        android:pathData="M28.6,44.8 A27,27 0 1,1 58.7,80.6"
+        android:strokeWidth="6"
+        android:strokeColor="#FF7A00"
+        android:strokeLineCap="round"
+        android:fillColor="#00000000" />
+
+    <!-- Anillo interior, abierto al otro lado -->
+    <path
+        android:pathData="M69.6,45 A18,18 0 1,0 63,69.6"
+        android:strokeWidth="5"
+        android:strokeColor="#FFB347"
+        android:strokeLineCap="round"
+        android:fillColor="#00000000" />
+
+    <!-- Núcleo -->
+    <path
+        android:pathData="M54,46 a8,8 0 1,0 0.1,0"
+        android:fillColor="#FF7A00" />
+    <path
+        android:pathData="M54,50.5 a3.5,3.5 0 1,0 0.1,0"
+        android:fillColor="#FFE0B2" />
+
+    <!-- Punto cian de acento -->
+    <path
+        android:pathData="M84,24 a4,4 0 1,0 0.1,0"
+        android:fillColor="#00E5FF" />
+</vector>

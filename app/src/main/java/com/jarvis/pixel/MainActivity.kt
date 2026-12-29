@@ -15,6 +15,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.CancellationSignal
+import android.provider.ContactsContract
 import android.provider.Settings
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
@@ -525,6 +526,184 @@ fun JarvisAssistantScreen() {
         }
     }
 
+
+    // --- Correos, mensajes y lectura de pantalla ---
+    fun readEmails() {
+        val emails = MessageStore.recentEmails(3)
+        if (emails.isEmpty()) {
+            val msg = "No tengo correos recientes capturados. Revisa que el acceso a " +
+                "notificaciones esté activado y que Gmail te avise de los correos nuevos; " +
+                "en cuanto llegue uno, te lo puedo leer."
+            replyText = msg
+            statusText = "SIN CORREOS"
+            speak(msg)
+            return
+        }
+        val msg = buildString {
+            append("Tienes ${emails.size} correo(s) reciente(s). ")
+            emails.forEachIndexed { index, email ->
+                append("${index + 1}. De ${email.sender}: ${email.text}. ")
+            }
+        }
+        replyText = msg
+        statusText = "CORREOS"
+        speak(msg)
+    }
+
+    fun composeEmail(recipient: String, subject: String, body: String) {
+        try {
+            val intent = Intent(Intent.ACTION_SENDTO).apply {
+                data = Uri.parse("mailto:${Uri.encode(recipient)}")
+                if (subject.isNotBlank()) putExtra(Intent.EXTRA_SUBJECT, subject)
+                if (body.isNotBlank()) putExtra(Intent.EXTRA_TEXT, body)
+            }
+            context.startActivity(intent)
+            val msg = "Te abrí el correo listo para enviar. Solo revisa y toca enviar."
+            replyText = msg
+            statusText = "CORREO"
+            speak(msg)
+        } catch (e: Exception) {
+            replyText = "No pude abrir la app de correo: ${e.message}"
+        }
+    }
+
+    fun findPhoneForName(name: String): String? {
+        if (ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CONTACTS) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            return null
+        }
+        return try {
+            val uri = ContactsContract.CommonDataKinds.Phone.CONTENT_URI
+            val projection = arrayOf(
+                ContactsContract.CommonDataKinds.Phone.NUMBER,
+                ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME
+            )
+            context.contentResolver.query(
+                uri,
+                projection,
+                "${ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME} LIKE ?",
+                arrayOf("%$name%"),
+                null
+            )?.use { cursor ->
+                if (cursor.moveToFirst()) cursor.getString(0) else null
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    val contactsPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        val msg = if (granted) {
+            "Listo, ya puedo buscar contactos. Repíteme a quién le mando el mensaje."
+        } else {
+            "Sin permiso de contactos solo puedo mandar mensajes a números que me digas."
+        }
+        replyText = msg
+        speak(msg)
+    }
+
+    fun sendMessageTo(channel: String, target: String, body: String) {
+        val digitsOnly = target.filter { it.isDigit() || it == '+' }
+        val looksLikePhone = digitsOnly.count { it.isDigit() } >= 7 &&
+            target.all { it.isDigit() || it in "+ -()" }
+        val phone = if (looksLikePhone) {
+            digitsOnly
+        } else {
+            if (ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CONTACTS) !=
+                PackageManager.PERMISSION_GRANTED
+            ) {
+                contactsPermissionLauncher.launch(Manifest.permission.READ_CONTACTS)
+                return
+            }
+            findPhoneForName(target)
+        }
+        try {
+            when {
+                channel.contains("whatsapp") && phone != null -> {
+                    val number = phone.filter { it.isDigit() }
+                    val intent = Intent(
+                        Intent.ACTION_VIEW,
+                        Uri.parse("https://wa.me/$number?text=${Uri.encode(body)}")
+                    ).apply { setPackage("com.whatsapp") }
+                    context.startActivity(intent)
+                }
+                channel.contains("whatsapp") -> {
+                    val intent = Intent(Intent.ACTION_SEND).apply {
+                        type = "text/plain"
+                        setPackage("com.whatsapp")
+                        putExtra(Intent.EXTRA_TEXT, body)
+                    }
+                    context.startActivity(intent)
+                }
+                phone != null -> {
+                    val intent = Intent(Intent.ACTION_SENDTO, Uri.parse("smsto:$phone")).apply {
+                        putExtra("sms_body", body)
+                    }
+                    context.startActivity(intent)
+                }
+                else -> {
+                    val msg = "No encontré a $target en tus contactos. Dime su número y lo mando."
+                    replyText = msg
+                    speak(msg)
+                    return
+                }
+            }
+            val msg = "Te dejé el mensaje para $target listo. Solo toca enviar."
+            replyText = msg
+            statusText = "MENSAJE"
+            speak(msg)
+        } catch (e: Exception) {
+            replyText = "No pude abrir la app de mensajes: ${e.message}"
+        }
+    }
+
+    fun readScreen() {
+        val screenText = ScreenStore.latestText
+        if (screenText.isBlank()) {
+            val msg = "Todavía no puedo leer la pantalla. Activa JARVIS en " +
+                "Accesibilidad y luego abre la app que quieras que te lea."
+            replyText = msg
+            statusText = "LECTURA DE PANTALLA APAGADA"
+            speak(msg)
+            try {
+                context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+            } catch (_: Exception) {
+            }
+            return
+        }
+        statusText = "LEYENDO PANTALLA..."
+        scope.launch {
+            val excerpt = screenText.take(6000)
+            if (apiKey.isBlank()) {
+                val msg = "Esto dice la pantalla: ${excerpt.take(700)}"
+                replyText = msg
+                statusText = "PANTALLA"
+                speak(msg)
+                return@launch
+            }
+            val res = GeminiClient.ask(
+                apiKey,
+                "Eres JARVIS. Te paso el texto visible de la pantalla del usuario. " +
+                    "Resúmelo en español de México, claro y breve, pensado para escucharse. " +
+                    "Destaca lo importante: quién escribe, qué pide, fechas, montos o botones clave.",
+                excerpt
+            )
+            res.onSuccess { out ->
+                replyText = out
+                statusText = "PANTALLA"
+                speak(out)
+            }.onFailure {
+                val msg = "Esto dice la pantalla: ${excerpt.take(700)}"
+                replyText = msg
+                statusText = "PANTALLA"
+                speak(msg)
+            }
+        }
+    }
+
     fun runCommandOrAi(input: String) {
         val trimmed = input.trim()
         if (trimmed.isEmpty()) return
@@ -532,6 +711,69 @@ fun JarvisAssistantScreen() {
 
         // Comandos locales rápidos
         when {
+            lower.contains("lee la pantalla") || lower.contains("qué dice la pantalla") ||
+                lower.contains("que dice la pantalla") || lower.contains("resume la pantalla") ||
+                lower.contains("qué hay en la pantalla") || lower.contains("que hay en la pantalla") -> {
+                readScreen()
+                return
+            }
+            lower.contains("lee mis correos") || lower.contains("lee los correos") ||
+                lower.contains("revisa mis correos") || lower.contains("revisa los correos") ||
+                lower.contains("último correo") || lower.contains("ultimo correo") ||
+                lower.contains("correos nuevos") || lower.contains("tengo correos") -> {
+                readEmails()
+                return
+            }
+            lower.startsWith("responde el correo") -> {
+                val body = trimmed.substringAfter("diciendo", "").trim()
+                    .ifBlank { trimmed.removePrefix("responde el correo").trim() }
+                val key = MessageStore.latestEmailKey()
+                val ok = key != null && body.isNotEmpty() && MessageStore.sendReply(key, body)
+                val msg = if (ok) {
+                    "Respuesta al correo enviada."
+                } else {
+                    "Ese correo no se puede responder desde la notificación. Te abro el correo para que lo respondas."
+                }
+                replyText = msg
+                speak(msg)
+                if (!ok) composeEmail("", "", body)
+                return
+            }
+            lower.contains("escribe un correo") || lower.contains("manda un correo") ||
+                lower.contains("envía un correo") || lower.contains("envia un correo") -> {
+                val emailRegex = Regex(
+                    "(?i)correo a (\\S+@\\S+)\\s*(?:asunto (.+?))?\\s*(?:mensaje|diciendo) (.+)"
+                )
+                val match = emailRegex.find(trimmed)
+                if (match != null) {
+                    composeEmail(
+                        recipient = match.groupValues[1],
+                        subject = match.groupValues[2].trim(),
+                        body = match.groupValues[3].trim()
+                    )
+                } else {
+                    val body = trimmed
+                        .substringAfter("diciendo", "")
+                        .ifBlank { trimmed.substringAfter("correo", "").trim() }
+                    composeEmail("", "", body.trim())
+                }
+                return
+            }
+            Regex(
+                "(?i)(?:manda|envía|envia|escribe)(?: un)? (whatsapp|sms|mensaje de texto|mensaje) a (.+?) (?:diciendo|que diga) (.+)"
+            ).containsMatchIn(trimmed) -> {
+                val match = Regex(
+                    "(?i)(?:manda|envía|envia|escribe)(?: un)? (whatsapp|sms|mensaje de texto|mensaje) a (.+?) (?:diciendo|que diga) (.+)"
+                ).find(trimmed)
+                if (match != null) {
+                    sendMessageTo(
+                        channel = match.groupValues[1].lowercase(),
+                        target = match.groupValues[2].trim(),
+                        body = match.groupValues[3].trim()
+                    )
+                    return
+                }
+            }
             lower.contains("silencia") || lower.contains("mute") -> {
                 audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, 0, 0)
                 mediaVol = 0f
@@ -842,6 +1084,28 @@ fun JarvisAssistantScreen() {
         OutlinedButton(onClick = { requestLocationAndWeather("both") }) {
             Text("UBICACIÓN Y CLIMA", color = cyan, fontSize = 12.sp)
         }
+
+        Spacer(modifier = Modifier.height(8.dp))
+
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(
+                onClick = { readScreen() },
+                modifier = Modifier.weight(1f)
+            ) {
+                Text("LEER PANTALLA", color = Color(0xFFFF7A00), fontSize = 11.sp)
+            }
+            OutlinedButton(
+                onClick = { readEmails() },
+                modifier = Modifier.weight(1f)
+            ) {
+                Text("MIS CORREOS", color = Color(0xFFFF7A00), fontSize = 11.sp)
+            }
+        }
+        Text(
+            text = "Prueba: «lee la pantalla», «lee mis correos», «manda un WhatsApp a Ana diciendo ya voy».",
+            color = Color.White.copy(alpha = 0.65f),
+            fontSize = 11.sp
+        )
         if (locationInfoText.isNotBlank() || weatherInfoText.isNotBlank()) {
             Spacer(modifier = Modifier.height(8.dp))
             Surface(

@@ -20,6 +20,39 @@ object MessageStore {
     private val replyActions = ConcurrentHashMap<String, Notification.Action>()
     var latestSenderKey: String? = null
 
+    // Historial reciente (correos y mensajes) para poder revisarlos.
+    private val recent = ArrayDeque<CapturedMessage>()
+
+    private val emailPackages = setOf(
+        "com.google.android.gm",
+        "com.microsoft.office.outlook",
+        "com.yahoo.mobile.client.android.mail",
+        "com.samsung.android.email.provider",
+        "ch.protonmail.android"
+    )
+
+    fun addRecent(message: CapturedMessage) {
+        synchronized(recent) {
+            recent.addFirst(message)
+            while (recent.size > 40) {
+                recent.removeLast()
+            }
+        }
+    }
+
+    fun recentEmails(limit: Int = 3): List<CapturedMessage> = synchronized(recent) {
+        recent.filter { it.packageName in emailPackages }.take(limit)
+    }
+
+    fun recentMessages(limit: Int = 3): List<CapturedMessage> = synchronized(recent) {
+        recent.filter { it.packageName !in emailPackages }.take(limit)
+    }
+
+    fun latestEmailKey(): String? {
+        val email = recentEmails(1).firstOrNull() ?: return null
+        return "${email.packageName}|${email.sender}".lowercase()
+    }
+
     fun saveAction(key: String, action: Notification.Action) {
         replyActions[key] = action
     }
@@ -48,15 +81,19 @@ class JarvisNotificationService : NotificationListenerService() {
         val extras = sbn.notification.extras
         val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.trim().orEmpty()
         val text = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()?.trim().orEmpty()
-        if (title.isEmpty() && text.isEmpty()) return
+        val bigText = extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString()?.trim().orEmpty()
+        val body = bigText.ifBlank { text }
+        if (title.isEmpty() && body.isEmpty()) return
 
         val key = "${sbn.packageName}|$title".lowercase()
-        MessageStore.lastMessages[key] = CapturedMessage(
+        val captured = CapturedMessage(
             packageName = sbn.packageName,
             sender = title.ifEmpty { sbn.packageName },
-            text = text,
+            text = body,
             timestamp = System.currentTimeMillis()
         )
+        MessageStore.lastMessages[key] = captured
+        MessageStore.addRecent(captured)
         MessageStore.latestSenderKey = key
 
         val replyAction = sbn.notification.actions?.firstOrNull { action ->
