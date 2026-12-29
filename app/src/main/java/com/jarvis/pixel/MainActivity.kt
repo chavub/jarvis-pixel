@@ -529,6 +529,49 @@ fun JarvisAssistantScreen() {
         }
     }
 
+    // Subir captura de pantalla o imagen de la galería para analizarla.
+    val imagePickerLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.GetContent()
+    ) { uri ->
+        if (uri != null) {
+            try {
+                val input = context.contentResolver.openInputStream(uri)
+                val original = android.graphics.BitmapFactory.decodeStream(input)
+                input?.close()
+                if (original != null) {
+                    val maxSide = 1280
+                    val scale = minOf(
+                        1f,
+                        maxSide.toFloat() / maxOf(original.width, original.height)
+                    )
+                    val bitmap = if (scale < 1f) {
+                        android.graphics.Bitmap.createScaledBitmap(
+                            original,
+                            (original.width * scale).toInt(),
+                            (original.height * scale).toInt(),
+                            true
+                        )
+                    } else {
+                        original
+                    }
+                    val out = java.io.ByteArrayOutputStream()
+                    bitmap.compress(
+                        android.graphics.Bitmap.CompressFormat.JPEG, 85, out
+                    )
+                    lastPhotoBitmap = bitmap
+                    lastPhotoBase64 = android.util.Base64.encodeToString(
+                        out.toByteArray(), android.util.Base64.NO_WRAP
+                    )
+                    statusText = "CAPTURA LISTA PARA ANALIZAR"
+                    replyText = "Captura recibida. Analizando lo que se ve..."
+                    pendingPhotoAnalysis = true
+                }
+            } catch (e: Exception) {
+                replyText = "No pude abrir esa imagen: ${e.message}"
+            }
+        }
+    }
+
     fun openCamera() {
         try {
             cameraLauncher.launch(null)
@@ -1111,7 +1154,7 @@ fun JarvisAssistantScreen() {
                 excerpt
             )
             res.onSuccess { out ->
-                rememberTurn("user", aiPrompt)
+                rememberTurn("user", "Lee la pantalla")
                 rememberTurn("assistant", out)
                 replyText = out
                 statusText = "PANTALLA"
@@ -1455,6 +1498,8 @@ fun JarvisAssistantScreen() {
             // La foto ya se usó; no la reenviamos en cada pregunta siguiente.
             lastPhotoBase64 = null
             res.onSuccess { out ->
+                rememberTurn("user", aiPrompt)
+                rememberTurn("assistant", out)
                 replyText = out
                 statusText = "LISTO"
                 if (!spokeStreaming) speak(out)
@@ -1646,6 +1691,7 @@ fun JarvisAssistantScreen() {
 
         Spacer(modifier = Modifier.height(8.dp))
 
+        if (!showSettings) {
         Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -1657,7 +1703,7 @@ fun JarvisAssistantScreen() {
                     Text("VER CON CÁMARA", color = cyan, fontSize = 12.sp)
                 }
                 OutlinedButton(
-                    onClick = { openCamera() },
+                    onClick = { imagePickerLauncher.launch("image/*") },
                     modifier = Modifier.fillMaxWidth(0.48f)
                 ) {
                     Text("SUBIR CAPTURA", color = Color(0xFFFF7A00), fontSize = 12.sp)
@@ -1668,7 +1714,8 @@ fun JarvisAssistantScreen() {
                 color = Color.White.copy(alpha = 0.75f),
                 fontSize = 11.sp
             )
-
+        }
+        if (showSettings) {
         Spacer(modifier = Modifier.height(8.dp))
 
         // Ubicación y clima en tiempo real
@@ -1715,6 +1762,7 @@ fun JarvisAssistantScreen() {
             }
         }
 
+        }
         // Miniatura de la última foto capturada
         lastPhotoBitmap?.let { bitmap ->
             Spacer(modifier = Modifier.height(10.dp))
@@ -1731,6 +1779,7 @@ fun JarvisAssistantScreen() {
 
         Spacer(modifier = Modifier.height(12.dp))
 
+        if (!showSettings) {
         // Respuesta actual
         Surface(
             color = Color(0xFF0A1D2F),
@@ -1766,6 +1815,8 @@ fun JarvisAssistantScreen() {
             Text("ENVIAR", color = darkBg, fontWeight = FontWeight.Bold)
         }
 
+        }
+        if (showSettings) {
         Spacer(modifier = Modifier.height(12.dp))
 
         // Traductor rápido
@@ -2151,6 +2202,7 @@ fun JarvisAssistantScreen() {
             replyText = "Historial borrado. Empezamos de cero."
         }) {
             Text("BORRAR HISTORIAL DE CONVERSACIÓN", color = Color(0xFFFF7A00), fontSize = 12.sp)
+        }
         }
     }
 }
