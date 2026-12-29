@@ -1691,13 +1691,13 @@ fun JarvisAssistantScreen() {
             ) {
                 OutlinedButton(
                     onClick = { openCamera() },
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier.fillMaxWidth(0.48f)
                 ) {
                     Text("VER CON CÁMARA", color = cyan, fontSize = 12.sp)
                 }
                 OutlinedButton(
                     onClick = { imagePickerLauncher.launch("image/*") },
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier.fillMaxWidth(0.48f)
                 ) {
                     Text("SUBIR CAPTURA", color = Color(0xFFFF7A00), fontSize = 12.sp)
                 }
@@ -1722,13 +1722,13 @@ fun JarvisAssistantScreen() {
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedButton(
                 onClick = { readScreen() },
-                modifier = Modifier.weight(1f)
+                modifier = Modifier.fillMaxWidth(0.48f)
             ) {
                 Text("LEER PANTALLA", color = Color(0xFFFF7A00), fontSize = 11.sp)
             }
             OutlinedButton(
                 onClick = { readEmails() },
-                modifier = Modifier.weight(1f)
+                modifier = Modifier.fillMaxWidth(0.48f)
             ) {
                 Text("MIS CORREOS", color = Color(0xFFFF7A00), fontSize = 11.sp)
             }
@@ -1899,7 +1899,7 @@ fun JarvisAssistantScreen() {
                 onClick = {
                     context.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
                 },
-                modifier = Modifier.weight(1f)
+                modifier = Modifier.fillMaxWidth(0.48f)
             ) {
                 Text("Notificaciones", color = cyan, fontSize = 11.sp)
             }
@@ -1912,7 +1912,7 @@ fun JarvisAssistantScreen() {
                         )
                     }
                 },
-                modifier = Modifier.weight(1f)
+                modifier = Modifier.fillMaxWidth(0.48f)
             ) {
                 Text("Filtro spam", color = cyan, fontSize = 11.sp)
             }
@@ -2005,7 +2005,7 @@ fun JarvisAssistantScreen() {
                 "Usar Ollama en casa primero",
                 color = Color.White,
                 fontSize = 13.sp,
-                modifier = Modifier.weight(1f)
+                modifier = Modifier.fillMaxWidth(0.48f)
             )
             Switch(
                 checked = hybridOllama,
