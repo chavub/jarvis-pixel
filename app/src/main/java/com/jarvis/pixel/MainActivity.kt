@@ -93,6 +93,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.Locale
+import kotlin.math.sin
+import kotlin.random.Random
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -133,9 +135,13 @@ fun JarvisAssistantScreen() {
     var lastPhotoBase64 by remember { mutableStateOf<String?>(null) }
     var lastPhotoBitmap by remember { mutableStateOf<android.graphics.Bitmap?>(null) }
     var pendingPhotoAnalysis by remember { mutableStateOf(false) }
-    var jarvisVoiceMode by remember {
-        mutableStateOf(prefs.getBoolean("jarvis_voice", true))
+    // Voz natural de México por defecto; la británica queda como opción.
+    var naturalVoiceMode by remember {
+        mutableStateOf(prefs.getBoolean("natural_voice_mx", true))
     }
+    var isSpeaking by remember { mutableStateOf(false) }
+    var voiceLevel by remember { mutableFloatStateOf(0f) }
+    var lastUtteranceId by remember { mutableStateOf("") }
     var continuousConversation by remember {
         mutableStateOf(prefs.getBoolean("continuous_conversation", false))
     }
@@ -151,13 +157,33 @@ fun JarvisAssistantScreen() {
     }
     val maxMedia = remember { audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).toFloat() }
 
-    // Voz estilo J.A.R.V.I.S.: acento británico, tono grave y ritmo pausado.
-    // No es la voz del actor de la película (eso no se puede copiar), pero
-    // es la aproximación más cercana con las voces del teléfono.
-    fun applyJarvisVoice(engine: TextToSpeech?) {
+    // Voz natural en español de México: se elige la mejor voz es-MX del
+    // teléfono (de red y alta calidad si existe, suena mucho menos robótica
+    // que la local) con tono y ritmo normales. Como opción queda la voz
+    // británica grave estilo película.
+    fun applyVoice(engine: TextToSpeech?) {
         engine ?: return
         try {
-            if (jarvisVoiceMode) {
+            if (naturalVoiceMode) {
+                val mexicanVoices = engine.voices.orEmpty().filter {
+                    it.locale.language == "es" && it.locale.country == "MX"
+                }.ifEmpty {
+                    engine.voices.orEmpty().filter { it.locale.language == "es" }
+                }
+                val preferred = mexicanVoices.maxByOrNull { voice ->
+                    var score = voice.quality
+                    if (voice.isNetworkConnectionRequired) score += 1000
+                    if (voice.locale.country == "MX") score += 500
+                    score
+                }
+                if (preferred != null) {
+                    engine.voice = preferred
+                } else {
+                    engine.language = Locale("es", "MX")
+                }
+                engine.setPitch(1.0f)
+                engine.setSpeechRate(1.0f)
+            } else {
                 val britishVoices = engine.voices.orEmpty().filter {
                     it.locale.language == "en" && it.locale.country == "GB"
                 }
@@ -177,17 +203,6 @@ fun JarvisAssistantScreen() {
                 }
                 engine.setPitch(0.82f)
                 engine.setSpeechRate(0.96f)
-            } else {
-                val spanishVoice = engine.voices.orEmpty().firstOrNull {
-                    it.locale.language == "es" && it.locale.country == "MX"
-                } ?: engine.voices.orEmpty().firstOrNull { it.locale.language == "es" }
-                if (spanishVoice != null) {
-                    engine.voice = spanishVoice
-                } else {
-                    engine.language = Locale("es", "MX")
-                }
-                engine.setPitch(0.95f)
-                engine.setSpeechRate(1.02f)
             }
         } catch (_: Exception) {
             // Si el motor de voz no acepta la voz elegida, se queda la actual.
@@ -198,26 +213,53 @@ fun JarvisAssistantScreen() {
         var instance: TextToSpeech? = null
         instance = TextToSpeech(context) { status ->
             if (status == TextToSpeech.SUCCESS) {
-                applyJarvisVoice(instance)
+                applyVoice(instance)
                 instance?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-                    override fun onStart(utteranceId: String?) {}
+                    override fun onStart(utteranceId: String?) {
+                        isSpeaking = true
+                    }
+
                     override fun onDone(utteranceId: String?) {
-                        // Conversación fluida: al terminar de hablar, escucha otra vez.
-                        if (continuousConversation) {
-                            pendingListen = true
+                        if (utteranceId == lastUtteranceId) {
+                            isSpeaking = false
+                            voiceLevel = 0f
+                            // Conversación fluida: al terminar de hablar, escucha otra vez.
+                            if (continuousConversation) {
+                                pendingListen = true
+                            }
                         }
                     }
 
                     @Deprecated("Deprecated in Java")
-                    override fun onError(utteranceId: String?) {}
+                    override fun onError(utteranceId: String?) {
+                        isSpeaking = false
+                        voiceLevel = 0f
+                    }
                 })
             }
         }
         instance
     }
 
-    LaunchedEffect(jarvisVoiceMode) {
-        applyJarvisVoice(tts)
+    LaunchedEffect(naturalVoiceMode) {
+        applyVoice(tts)
+    }
+
+    // Nivel de voz simulado mientras JARVIS habla, para que los anillos
+    // vibren al ritmo de la voz (Android no entrega la amplitud del TTS).
+    LaunchedEffect(isSpeaking) {
+        if (isSpeaking) {
+            var tick = 0
+            while (isSpeaking) {
+                tick++
+                val wave = (sin(tick * 0.9) * 0.5 + 0.5).toFloat()
+                voiceLevel = (0.35f + wave * 0.45f + Random.nextFloat() * 0.2f)
+                    .coerceIn(0f, 1f)
+                delay(80)
+            }
+        } else {
+            voiceLevel = 0f
+        }
     }
 
     DisposableEffect(Unit) {
@@ -228,7 +270,29 @@ fun JarvisAssistantScreen() {
     }
 
     fun speak(text: String) {
-        tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "jarvis_utt")
+        val clean = text
+            .replace(Regex("[#*_`>]"), "")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+        if (clean.isEmpty()) return
+        // Frase por frase, con pausas naturales: suena mucho menos robótico
+        // que leer todo el párrafo de corrido.
+        val sentences = clean.split(Regex("(?<=[.!?])\\s+"))
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+        val stamp = System.currentTimeMillis()
+        sentences.forEachIndexed { index, sentence ->
+            val utteranceId = "jarvis_${stamp}_$index"
+            if (index == sentences.lastIndex) {
+                lastUtteranceId = utteranceId
+            }
+            tts?.speak(
+                sentence,
+                if (index == 0) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD,
+                null,
+                utteranceId
+            )
+        }
     }
 
     // Apoyo visual: se abre la app de cámara del teléfono (no requiere el
@@ -575,9 +639,10 @@ fun JarvisAssistantScreen() {
             val systemPrompt = if (translateMode) {
                 "Eres JARVIS. Traduce en tiempo real lo que diga el usuario al idioma $targetLang. Responde solo la traducción clara y natural."
             } else {
-                "Eres J.A.R.V.I.S., el asistente de Iron Man: sereno, preciso, " +
-                    "con un toque de ingenio seco. Dirígete al usuario como «señor» de vez en cuando. " +
-                    "Responde en español, breve y claro, pensado para escucharse en voz alta: " +
+                "Eres JARVIS, un asistente personal con personalidad: tranquilo, " +
+                    "preciso y con un toque de ingenio. Habla en español de México, " +
+                    "natural y fluido, como una conversación real, nada robótico ni acartonado. " +
+                    "Frases cortas y claras, pensado para escucharse en voz alta: " +
                     "sin listas largas ni URLs. Fecha y hora actuales: $now.$locationContext " +
                     "Si la pregunta requiere datos actuales (noticias, precios, horarios, " +
                     "tráfico, eventos), usa la búsqueda en internet y responde con el dato " +
@@ -650,6 +715,7 @@ fun JarvisAssistantScreen() {
 
             override fun onResults(results: Bundle?) {
                 isListening = false
+                voiceLevel = 0f
                 val text = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                     ?.firstOrNull().orEmpty()
                 promptText = text
@@ -659,12 +725,15 @@ fun JarvisAssistantScreen() {
 
             override fun onError(error: Int) {
                 isListening = false
+                voiceLevel = 0f
                 statusText = "ERROR VOZ ($error)"
                 recognizer.destroy()
             }
 
             override fun onBeginningOfSpeech() {}
-            override fun onRmsChanged(rmsdB: Float) {}
+            override fun onRmsChanged(rmsdB: Float) {
+                voiceLevel = ((rmsdB + 2f) / 10f).coerceIn(0f, 1f)
+            }
             override fun onBufferReceived(buffer: ByteArray?) {}
             override fun onEndOfSpeech() {}
             override fun onPartialResults(partialResults: Bundle?) {
@@ -734,7 +803,12 @@ fun JarvisAssistantScreen() {
         )
 
         Spacer(modifier = Modifier.height(14.dp))
-        JarvisCoreRing(modifier = Modifier.size(160.dp), color = cyan, active = isListening)
+        JarvisCoreRing(
+            modifier = Modifier.size(170.dp),
+            color = Color(0xFFFF7A00),
+            active = isListening || isSpeaking,
+            level = voiceLevel
+        )
         Spacer(modifier = Modifier.height(12.dp))
 
         // Botón principal de micrófono
@@ -866,16 +940,16 @@ fun JarvisAssistantScreen() {
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text("Voz JARVIS (acento británico)", color = Color.White, fontSize = 13.sp)
+            Text("Voz natural (México)", color = Color.White, fontSize = 13.sp)
             Switch(
-                checked = jarvisVoiceMode,
+                checked = naturalVoiceMode,
                 onCheckedChange = {
-                    jarvisVoiceMode = it
-                    prefs.edit().putBoolean("jarvis_voice", it).apply()
-                    applyJarvisVoice(tts)
+                    naturalVoiceMode = it
+                    prefs.edit().putBoolean("natural_voice_mx", it).apply()
+                    applyVoice(tts)
                     speak(
-                        if (it) "A sus órdenes, señor."
-                        else "Voz normal activada."
+                        if (it) "Perfecto, así sueno más natural. ¿En qué te ayudo?"
+                        else "A sus órdenes, señor."
                     )
                 }
             )
@@ -963,32 +1037,103 @@ fun JarvisAssistantScreen() {
 }
 
 @Composable
-fun JarvisCoreRing(modifier: Modifier = Modifier, color: Color, active: Boolean) {
+fun JarvisCoreRing(
+    modifier: Modifier = Modifier,
+    color: Color,
+    active: Boolean,
+    level: Float = 0f
+) {
     val transition = rememberInfiniteTransition(label = "core")
     val angle by transition.animateFloat(
         initialValue = 0f,
         targetValue = 360f,
         animationSpec = infiniteRepeatable(
-            tween(if (active) 2200 else 8000, easing = LinearEasing)
+            tween(if (active) 2600 else 9000, easing = LinearEasing)
         ),
         label = "angle"
     )
+    val angleReverse by transition.animateFloat(
+        initialValue = 360f,
+        targetValue = 0f,
+        animationSpec = infiniteRepeatable(
+            tween(if (active) 3800 else 13000, easing = LinearEasing)
+        ),
+        label = "angleReverse"
+    )
+    // Anillos naranjas que vibran con la voz: el radio y el grosor crecen
+    // con el nivel de voz al hablar o al escuchar.
+    val pulse = if (active) level.coerceIn(0f, 1f) else 0f
     Canvas(modifier = modifier) {
-        val r = size.minDimension / 2f
+        val baseR = size.minDimension / 2f
         val c = Offset(size.width / 2f, size.height / 2f)
-        drawArc(
-            color = color,
-            startAngle = angle,
-            sweepAngle = 140f,
-            useCenter = false,
-            topLeft = Offset(c.x - r, c.y - r),
-            size = Size(r * 2f, r * 2f),
-            style = Stroke(width = 7f, cap = StrokeCap.Round)
+        val orange = color
+        val amber = Color(0xFFFFB347)
+        val deepOrange = Color(0xFFFF5500)
+
+        // Resplandor central que late con la voz
+        drawCircle(
+            color = orange.copy(alpha = 0.16f + pulse * 0.30f),
+            radius = baseR * (0.42f + pulse * 0.16f),
+            center = c
         )
         drawCircle(
-            color = color.copy(alpha = if (active) 0.45f else 0.2f),
-            radius = r * 0.4f,
+            color = amber.copy(alpha = 0.35f + pulse * 0.45f),
+            radius = baseR * (0.20f + pulse * 0.08f),
             center = c
+        )
+
+        // Anillo exterior
+        val rOuter = baseR * (0.96f + pulse * 0.03f)
+        drawArc(
+            color = deepOrange.copy(alpha = 0.85f),
+            startAngle = angle,
+            sweepAngle = 150f,
+            useCenter = false,
+            topLeft = Offset(c.x - rOuter, c.y - rOuter),
+            size = Size(rOuter * 2f, rOuter * 2f),
+            style = Stroke(width = 6f + pulse * 7f, cap = StrokeCap.Round)
+        )
+        drawArc(
+            color = orange.copy(alpha = 0.45f),
+            startAngle = angle + 190f,
+            sweepAngle = 90f,
+            useCenter = false,
+            topLeft = Offset(c.x - rOuter, c.y - rOuter),
+            size = Size(rOuter * 2f, rOuter * 2f),
+            style = Stroke(width = 4f + pulse * 4f, cap = StrokeCap.Round)
+        )
+
+        // Anillo medio, gira al revés
+        val rMid = baseR * (0.78f + pulse * 0.05f)
+        drawArc(
+            color = orange,
+            startAngle = angleReverse,
+            sweepAngle = 210f,
+            useCenter = false,
+            topLeft = Offset(c.x - rMid, c.y - rMid),
+            size = Size(rMid * 2f, rMid * 2f),
+            style = Stroke(width = 8f + pulse * 9f, cap = StrokeCap.Round)
+        )
+
+        // Anillo interior
+        val rInner = baseR * (0.58f + pulse * 0.07f)
+        drawArc(
+            color = amber.copy(alpha = 0.9f),
+            startAngle = angle * 1.4f,
+            sweepAngle = 120f,
+            useCenter = false,
+            topLeft = Offset(c.x - rInner, c.y - rInner),
+            size = Size(rInner * 2f, rInner * 2f),
+            style = Stroke(width = 5f + pulse * 6f, cap = StrokeCap.Round)
+        )
+        drawArc(
+            color = orange.copy(alpha = 0.5f),
+            startAngle = angle * 1.4f + 170f,
+            sweepAngle = 70f,
+            useCenter = false,
+            topLeft = Offset(c.x - rInner, c.y - rInner),
+            size = Size(rInner * 2f, rInner * 2f),
+            style = Stroke(width = 4f + pulse * 4f, cap = StrokeCap.Round)
         )
     }
 }
