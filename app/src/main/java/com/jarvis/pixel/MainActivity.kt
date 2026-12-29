@@ -38,6 +38,9 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -1361,6 +1364,185 @@ fun JarvisAssistantScreen() {
             return
         }
 
+        // Capacidades nativas ampliadas (paridad con Muse).
+        fun replyAndSpeak(msg: String) {
+            replyText = msg
+            statusText = "LISTO"
+            speak(msg)
+        }
+        when {
+            lower.contains("qué puedes hacer") || lower.contains("que puedes hacer") ||
+                lower.contains("tus capacidades") -> {
+                replyAndSpeak(
+                    "Puedo conversar y recordar el hilo, aprender de ti, " +
+                        "reconocer solo tu voz, buscar en internet, ver con " +
+                        "la cámara y analizar capturas, leer tu pantalla y " +
+                        "correos, mandar WhatsApp y SMS, llamar, abrir apps, " +
+                        "poner música en Spotify, programar alarmas, " +
+                        "temporizadores, recordatorios y eventos, darte " +
+                        "ubicación y clima, navegar en Maps, tomar notas, " +
+                        "traducir y pensar en tu PC con Ollama cuando esté " +
+                        "conectada. Pídeme algo."
+                )
+                return
+            }
+            lower.startsWith("recuérdame") || lower.startsWith("recuerdame") -> {
+                val mins = Regex("(\\d+)\\s*minutos").find(lower)
+                    ?.groupValues?.get(1)?.toIntOrNull()
+                val what = trimmed.substringAfter("que", trimmed).trim()
+                if (mins != null) {
+                    val cal = java.util.Calendar.getInstance()
+                    cal.add(java.util.Calendar.MINUTE, mins)
+                    try {
+                        val intent = Intent(
+                            android.provider.AlarmClock.ACTION_SET_ALARM
+                        ).apply {
+                            putExtra(
+                                android.provider.AlarmClock.EXTRA_HOUR,
+                                cal.get(java.util.Calendar.HOUR_OF_DAY)
+                            )
+                            putExtra(
+                                android.provider.AlarmClock.EXTRA_MINUTES,
+                                cal.get(java.util.Calendar.MINUTE)
+                            )
+                            putExtra(
+                                android.provider.AlarmClock.EXTRA_MESSAGE,
+                                "Recordatorio: $what"
+                            )
+                            putExtra(android.provider.AlarmClock.EXTRA_SKIP_UI, true)
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                        context.startActivity(intent)
+                        replyAndSpeak("Recordatorio en $mins minutos: $what")
+                    } catch (e: Exception) {
+                        replyAndSpeak("No pude crear el recordatorio: ${e.message}")
+                    }
+                } else {
+                    replyAndSpeak("Dime en cuántos minutos te recuerdo.")
+                }
+                return
+            }
+            lower.contains("crea un evento") || lower.contains("agenda un evento") ||
+                lower.startsWith("agenda ") -> {
+                val title = trimmed
+                    .substringAfter("evento", trimmed)
+                    .removePrefix(":").trim()
+                    .ifBlank { "Evento JARVIS" }
+                try {
+                    val intent = Intent(Intent.ACTION_INSERT).apply {
+                        data = android.provider.CalendarContract.Events.CONTENT_URI
+                        putExtra(android.provider.CalendarContract.Events.TITLE, title)
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                    context.startActivity(intent)
+                    replyAndSpeak("Te abro el calendario para agendar: $title")
+                } catch (e: Exception) {
+                    replyAndSpeak("No pude abrir el calendario: ${e.message}")
+                }
+                return
+            }
+            lower.startsWith("anota ") || lower.startsWith("toma nota") ||
+                lower.startsWith("nota:") -> {
+                val note = trimmed
+                    .removePrefix("anota").removePrefix("toma nota")
+                    .removePrefix("nota:").trim()
+                val notes = prefs.getString("jarvis_notes", "").orEmpty()
+                prefs.edit().putString(
+                    "jarvis_notes",
+                    (notes + "\n• " + note).trim()
+                ).apply()
+                replyAndSpeak("Anotado: $note")
+                return
+            }
+            lower.contains("mis notas") || lower.contains("lee mis notas") -> {
+                val notes = prefs.getString("jarvis_notes", "").orEmpty()
+                replyAndSpeak(
+                    if (notes.isBlank()) "No tienes notas guardadas conmigo."
+                    else "Tus notas: $notes"
+                )
+                return
+            }
+            lower.startsWith("llévame a ") || lower.startsWith("llevame a ") ||
+                lower.startsWith("navega a ") || lower.startsWith("cómo llego a ") ||
+                lower.startsWith("como llego a ") -> {
+                val dest = trimmed.substringAfter(" a ").trim()
+                try {
+                    val intent = Intent(
+                        Intent.ACTION_VIEW,
+                        Uri.parse("google.navigation:q=${Uri.encode(dest)}")
+                    ).apply {
+                        setPackage("com.google.android.apps.maps")
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                    context.startActivity(intent)
+                    replyAndSpeak("Navegando a $dest.")
+                } catch (e: Exception) {
+                    replyAndSpeak("No pude abrir Maps: ${e.message}")
+                }
+                return
+            }
+            lower.startsWith("abre la página") || lower.startsWith("abre la pagina") ||
+                lower.startsWith("abre el sitio") -> {
+                val site = trimmed.substringAfterLast(" ").trim()
+                val url = if (site.startsWith("http")) site else "https://$site"
+                try {
+                    context.startActivity(
+                        Intent(Intent.ACTION_VIEW, Uri.parse(url))
+                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    )
+                    replyAndSpeak("Abriendo $site.")
+                } catch (e: Exception) {
+                    replyAndSpeak("No pude abrir la página: ${e.message}")
+                }
+                return
+            }
+            lower.contains("copia esto") || lower.startsWith("copia:") -> {
+                val text = trimmed.substringAfter(":", trimmed).trim()
+                val clipboard = context.getSystemService(
+                    Context.CLIPBOARD_SERVICE
+                ) as android.content.ClipboardManager
+                clipboard.setPrimaryClip(
+                    android.content.ClipData.newPlainText("JARVIS", text)
+                )
+                replyAndSpeak("Copiado al portapapeles.")
+                return
+            }
+            lower.contains("comparte esto") || lower.startsWith("comparte:") -> {
+                val text = trimmed.substringAfter(":", trimmed).trim()
+                try {
+                    val intent = Intent(Intent.ACTION_SEND).apply {
+                        type = "text/plain"
+                        putExtra(Intent.EXTRA_TEXT, text)
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                    context.startActivity(
+                        Intent.createChooser(intent, "Compartir")
+                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    )
+                    replyAndSpeak("Elige con quién compartirlo.")
+                } catch (e: Exception) {
+                    replyAndSpeak("No pude compartir: ${e.message}")
+                }
+                return
+            }
+            lower.contains("ajustes de wifi") || lower.contains("ajustes de wi-fi") -> {
+                context.startActivity(
+                    Intent(android.provider.Settings.ACTION_WIFI_SETTINGS)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                )
+                replyAndSpeak("Abriendo ajustes de Wi-Fi.")
+                return
+            }
+            lower.contains("ajustes de bluetooth") -> {
+                context.startActivity(
+                    Intent(android.provider.Settings.ACTION_BLUETOOTH_SETTINGS)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                )
+                replyAndSpeak("Abriendo ajustes de Bluetooth.")
+                return
+            }
+        }
+
         // Comandos locales rápidos
         when {
             lower.contains("lee la pantalla") || lower.contains("qué dice la pantalla") ||
@@ -1636,6 +1818,13 @@ fun JarvisAssistantScreen() {
                     "Si la pregunta requiere datos actuales (noticias, precios, horarios, " +
                     "tráfico, eventos), usa la búsqueda en internet y responde con el dato " +
                     "más reciente, mencionando la fuente por su nombre solo si importa. " +
+                    "Tus capacidades en el teléfono: conversar con historial, " +
+                    "aprender de José, buscar en internet, cámara y capturas, " +
+                    "leer pantalla y correos, WhatsApp/SMS, llamadas, abrir " +
+                    "apps, Spotify, alarmas, temporizadores, recordatorios, " +
+                    "eventos, ubicación y clima, Maps, notas y traducción. " +
+                    "Si José pide una acción que la app ejecuta nativamente, " +
+                    "confírmala breve sin decir que no puedes. " +
                     modeContext() + " La computadora de José tiene Ubuntu con " +
                     "Ollama y JARVIS Bridge por el hotspot de su teléfono; nunca " +
                     "supongas Windows ni Mac. Recuerdas el historial de esta " +
@@ -2070,39 +2259,130 @@ fun JarvisAssistantScreen() {
         Spacer(modifier = Modifier.height(12.dp))
 
         if (!showSettings) {
-        // Respuesta actual
-        Surface(
-            color = Color(0xFF0A1D2F),
-            shape = RoundedCornerShape(14.dp),
-            modifier = Modifier.fillMaxWidth()
+        // Conversación en burbujas, estilo Muse.
+        val chatListState = rememberLazyListState()
+        LaunchedEffect(chatHistory.size, replyText) {
+            val total = chatHistory.size + 1
+            if (total > 0) chatListState.animateScrollToItem(total - 1)
+        }
+        LazyColumn(
+            state = chatListState,
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(320.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Text(
-                text = replyText,
-                color = Color.White,
-                fontSize = 14.sp,
-                modifier = Modifier.padding(14.dp)
-            )
+            if (chatHistory.isEmpty()) {
+                item {
+                    Surface(
+                        color = Color(0xFF0A1D2F),
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier.fillMaxWidth(0.88f)
+                    ) {
+                        Text(
+                            text = replyText,
+                            color = Color.White,
+                            fontSize = 14.sp,
+                            modifier = Modifier.padding(14.dp)
+                        )
+                    }
+                }
+            }
+            items(chatHistory) { turn ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = if (turn.first == "user") {
+                        Arrangement.End
+                    } else {
+                        Arrangement.Start
+                    }
+                ) {
+                    Surface(
+                        color = if (turn.first == "user") {
+                            Color(0xFF0E334B)
+                        } else {
+                            Color(0xFF0A1D2F)
+                        },
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier.fillMaxWidth(0.88f)
+                    ) {
+                        Text(
+                            text = turn.second,
+                            color = Color.White,
+                            fontSize = 14.sp,
+                            modifier = Modifier.padding(14.dp)
+                        )
+                    }
+                }
+            }
+            if (statusText.contains("PENSANDO") ||
+                statusText.contains("PROCESANDO") ||
+                statusText.contains("BUSCANDO")
+            ) {
+                item {
+                    Text(
+                        text = "JARVIS está pensando…",
+                        color = cyan.copy(alpha = 0.8f),
+                        fontSize = 12.sp
+                    )
+                }
+            }
         }
 
         Spacer(modifier = Modifier.height(10.dp))
 
-        // Entrada manual + enviar
-        OutlinedTextField(
-            value = promptText,
-            onValueChange = { promptText = it },
-            label = { Text("Orden o pregunta") },
-            placeholder = { Text("Escribe aquí tu pregunta...") },
-            colors = fieldColors,
+        // Sugerencias rápidas
+        Row(
             modifier = Modifier.fillMaxWidth(),
-            singleLine = false
-        )
-        Spacer(modifier = Modifier.height(8.dp))
-        Button(
-            onClick = { runCommandOrAi(promptText) },
-            colors = ButtonDefaults.buttonColors(containerColor = cyan),
-            modifier = Modifier.fillMaxWidth()
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Text("ENVIAR", color = darkBg, fontWeight = FontWeight.Bold)
+            listOf("¿Qué puedes hacer?", "¿Cómo está el clima?", "Lee la pantalla")
+                .forEach { suggestion ->
+                    OutlinedButton(onClick = { runCommandOrAi(suggestion) }) {
+                        Text(suggestion, color = cyan, fontSize = 11.sp)
+                    }
+                }
+        }
+
+        Spacer(modifier = Modifier.height(8.dp))
+
+        // Barra de entrada: captura, texto, micrófono y enviar.
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            OutlinedButton(
+                onClick = { imagePickerLauncher.launch("image/*") }
+            ) {
+                Text("＋", color = Color(0xFFFF7A00), fontSize = 16.sp)
+            }
+            OutlinedTextField(
+                value = promptText,
+                onValueChange = { promptText = it },
+                placeholder = { Text("Pregúntale a JARVIS…") },
+                colors = fieldColors,
+                modifier = Modifier.weight(1f),
+                singleLine = false,
+                shape = RoundedCornerShape(24.dp)
+            )
+            OutlinedButton(onClick = {
+                tts?.stop()
+                startVoiceRecognition()
+            }) {
+                Icon(Icons.Default.Mic, contentDescription = "Hablar", tint = cyan)
+            }
+            Button(
+                onClick = {
+                    val toSend = promptText
+                    promptText = ""
+                    runCommandOrAi(toSend)
+                },
+                colors = ButtonDefaults.buttonColors(containerColor = cyan),
+                shape = RoundedCornerShape(24.dp)
+            ) {
+                Text("➤", color = darkBg, fontWeight = FontWeight.Bold)
+            }
         }
 
         }
