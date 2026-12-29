@@ -16,17 +16,48 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.core.*
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Mic
-import androidx.compose.material3.*
-import androidx.compose.runtime.*
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -51,26 +82,8 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-var lastPhotoBase64 by remember { mutableStateOf<String?>(null) }
-
-val cameraLauncher = rememberLauncherForActivityResult(
-    ActivityResultContracts.TakePicturePreview()
-) { bitmap ->
-    if (bitmap != null) {
-        val out = java.io.ByteArrayOutputStream()
-        bitmap.compress(android.graphics.Bitmap.CompressFormat.JPEG, 75, out)
-        lastPhotoBase64 = android.util.Base64.encodeToString(out.toByteArray(), android.util.Base64.NO_WRAP)
-        statusText = "CAPTURA LISTA PARA ANALIZAR"
-    }
-}
-
-val cameraPermissionLauncher = rememberLauncherForActivityResult(
-    ActivityResultContracts.RequestPermission()
-) { granted ->
-    if (granted) cameraLauncher.launch(null)
-    else statusText = "PERMISO DE CÁMARA DENEGADO"
-}
 fun JarvisAssistantScreen() {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -84,8 +97,11 @@ fun JarvisAssistantScreen() {
     var isListening by remember { mutableStateOf(false) }
     var translateMode by remember { mutableStateOf(false) }
     var targetLang by remember { mutableStateOf("en-US") }
+    var lastPhotoBase64 by remember { mutableStateOf<String?>(null) }
 
-    var mediaVol by remember { mutableFloatStateOf(audioManager.getStreamVolume(AudioManager.STREAM_MUSIC).toFloat()) }
+    var mediaVol by remember {
+        mutableFloatStateOf(audioManager.getStreamVolume(AudioManager.STREAM_MUSIC).toFloat())
+    }
     val maxMedia = remember { audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).toFloat() }
 
     val tts = remember {
@@ -111,14 +127,58 @@ fun JarvisAssistantScreen() {
         tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "jarvis_utt")
     }
 
-    fun runCommandOrAi(input: String) {
-        val trimmed = input.trim
-        if (ok) cameraLauncher.launch(null)
-        else cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+    // Cámara: foto de vista previa que luego se manda a Gemini para analizarla.
+    val cameraLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.TakePicturePreview()
+    ) { bitmap ->
+        if (bitmap != null) {
+            val out = java.io.ByteArrayOutputStream()
+            bitmap.compress(android.graphics.Bitmap.CompressFormat.JPEG, 75, out)
+            lastPhotoBase64 =
+                android.util.Base64.encodeToString(out.toByteArray(), android.util.Base64.NO_WRAP)
+            statusText = "CAPTURA LISTA PARA ANALIZAR"
+            replyText = "Foto lista. Pregúntame qué se ve o dime qué quieres saber de la foto."
+        } else {
+            statusText = "CAPTURA CANCELADA"
+        }
     }
-) {
-    Text("VER CON CÁMARA", color = cyan, fontSize = 12.sp)
-}
+
+    val cameraPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            cameraLauncher.launch(null)
+        } else {
+            statusText = "PERMISO DE CÁMARA DENEGADO"
+        }
+    }
+
+    fun openCamera() {
+        val hasPerm = ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
+            PackageManager.PERMISSION_GRANTED
+        if (hasPerm) {
+            cameraLauncher.launch(null)
+        } else {
+            cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+        }
+    }
+
+    val micPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (!granted) {
+            statusText = "PERMISO DE MICRÓFONO DENEGADO"
+        }
+    }
+
+    val callRoleLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) {
+        statusText = "ROL DE LLAMADAS ACTUALIZADO"
+    }
+
+    fun runCommandOrAi(input: String) {
+        val trimmed = input.trim()
         if (trimmed.isEmpty()) return
         val lower = trimmed.lowercase()
 
@@ -143,8 +203,8 @@ fun JarvisAssistantScreen() {
             }
             lower.startsWith("responde ") -> {
                 val key = MessageStore.latestSenderKey
-                val body = trimmed.removePrefix("responde ").removePrefix("Responde ").trim()
-                val ok = key != null && MessageStore.sendReply(key, body)
+                val body = trimmed.drop("responde ".length).trim()
+                val ok = key != null && body.isNotEmpty() && MessageStore.sendReply(key, body)
                 val msg = if (ok) "Respuesta enviada." else "No encontré una notificación respondible reciente."
                 replyText = msg
                 speak(msg)
@@ -161,16 +221,34 @@ fun JarvisAssistantScreen() {
                 speak(msg)
                 return
             }
+            lower.contains("abre la cámara") || lower.contains("abre la camara") ||
+                lower.contains("ver con cámara") || lower.contains("ver con camara") -> {
+                openCamera()
+                return
+            }
+            (lower.contains("qué ves") || lower.contains("que ves")) && lastPhotoBase64 == null -> {
+                replyText = "Primero toma una foto y luego te digo qué se ve."
+                openCamera()
+                return
+            }
         }
 
         statusText = "PROCESANDO..."
+        val photo = lastPhotoBase64
+        val aiPrompt = if (lower.contains("qué ves") || lower.contains("que ves")) {
+            "Describe con detalle lo que se ve en la foto."
+        } else {
+            trimmed
+        }
         scope.launch {
             val systemPrompt = if (translateMode) {
                 "Eres JARVIS. Traduce en tiempo real lo que diga el usuario al idioma $targetLang. Responde solo la traducción clara y natural."
             } else {
                 "Eres JARVIS, un asistente personal directo, breve y útil. Responde en español."
             }
-            val res = GeminiClient.ask(apiKey, systemPrompt, trimmed)
+            val res = GeminiClient.askWithImage(apiKey, systemPrompt, aiPrompt, photo)
+            // La foto ya se usó; no la reenviamos en cada pregunta siguiente.
+            lastPhotoBase64 = null
             res.onSuccess { out ->
                 replyText = out
                 statusText = "LISTO"
@@ -180,20 +258,6 @@ fun JarvisAssistantScreen() {
                 statusText = "ERROR DE RED/API"
             }
         }
-    }
-
-    val micPermissionLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.RequestPermission()
-    ) { granted ->
-        if (!granted) {
-            statusText = "PERMISO DE MICRÓFONO DENEGADO"
-        }
-    }
-
-    val callRoleLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.StartActivityForResult()
-    ) {
-        statusText = "ROL DE LLAMADAS ACTUALIZADO"
     }
 
     fun startVoiceRecognition() {
@@ -210,25 +274,32 @@ fun JarvisAssistantScreen() {
         val recognizer = SpeechRecognizer.createSpeechRecognizer(context)
         val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE, if (translateMode) "es-MX" else Locale.getDefault().toLanguageTag())
+            putExtra(
+                RecognizerIntent.EXTRA_LANGUAGE,
+                if (translateMode) "es-MX" else Locale.getDefault().toLanguageTag()
+            )
         }
         recognizer.setRecognitionListener(object : RecognitionListener {
             override fun onReadyForSpeech(params: Bundle?) {
                 isListening = true
                 statusText = "ESCUCHANDO..."
             }
+
             override fun onResults(results: Bundle?) {
                 isListening = false
-                val text = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull().orEmpty()
+                val text = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                    ?.firstOrNull().orEmpty()
                 promptText = text
                 runCommandOrAi(text)
                 recognizer.destroy()
             }
+
             override fun onError(error: Int) {
                 isListening = false
                 statusText = "ERROR VOZ ($error)"
                 recognizer.destroy()
             }
+
             override fun onBeginningOfSpeech() {}
             override fun onRmsChanged(rmsdB: Float) {}
             override fun onBufferReceived(buffer: ByteArray?) {}
@@ -258,7 +329,12 @@ fun JarvisAssistantScreen() {
             letterSpacing = 6.sp,
             fontFamily = FontFamily.Monospace
         )
-        Text(text = statusText, color = cyan.copy(alpha = 0.75f), fontSize = 11.sp, fontFamily = FontFamily.Monospace)
+        Text(
+            text = statusText,
+            color = cyan.copy(alpha = 0.75f),
+            fontSize = 11.sp,
+            fontFamily = FontFamily.Monospace
+        )
 
         Spacer(modifier = Modifier.height(14.dp))
         JarvisCoreRing(modifier = Modifier.size(160.dp), color = cyan, active = isListening)
@@ -272,6 +348,13 @@ fun JarvisAssistantScreen() {
             Icon(Icons.Default.Mic, contentDescription = null, tint = cyan)
             Spacer(modifier = Modifier.width(8.dp))
             Text(if (isListening) "ESCUCHANDO..." else "HABLAR CON JARVIS", color = cyan)
+        }
+
+        Spacer(modifier = Modifier.height(8.dp))
+
+        // Cámara: toma una foto para que JARVIS la analice
+        OutlinedButton(onClick = { openCamera() }) {
+            Text("VER CON CÁMARA", color = cyan, fontSize = 12.sp)
         }
 
         Spacer(modifier = Modifier.height(12.dp))
@@ -333,7 +416,11 @@ fun JarvisAssistantScreen() {
         Spacer(modifier = Modifier.height(12.dp))
 
         // Volumen multimedia
-        Text("Volumen multimedia: ${(mediaVol / maxMedia * 100).toInt()}%", color = cyan, fontSize = 12.sp)
+        Text(
+            "Volumen multimedia: ${(mediaVol / maxMedia * 100).toInt()}%",
+            color = cyan,
+            fontSize = 12.sp
+        )
         Slider(
             value = mediaVol,
             onValueChange = {
@@ -348,7 +435,9 @@ fun JarvisAssistantScreen() {
         // Permisos del sistema
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedButton(
-                onClick = { context.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) },
+                onClick = {
+                    context.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+                },
                 modifier = Modifier.weight(1f)
             ) {
                 Text("Notificaciones", color = cyan, fontSize = 11.sp)
@@ -357,7 +446,9 @@ fun JarvisAssistantScreen() {
                 onClick = {
                     val roleManager = context.getSystemService(RoleManager::class.java)
                     if (roleManager?.isRoleAvailable(RoleManager.ROLE_CALL_SCREENING) == true) {
-                        callRoleLauncher.launch(roleManager.createRequestRoleIntent(RoleManager.ROLE_CALL_SCREENING))
+                        callRoleLauncher.launch(
+                            roleManager.createRequestRoleIntent(RoleManager.ROLE_CALL_SCREENING)
+                        )
                     }
                 },
                 modifier = Modifier.weight(1f)
@@ -388,7 +479,9 @@ fun JarvisCoreRing(modifier: Modifier = Modifier, color: Color, active: Boolean)
     val angle by transition.animateFloat(
         initialValue = 0f,
         targetValue = 360f,
-        animationSpec = infiniteRepeatable(tween(if (active) 2200 else 8000, easing = LinearEasing)),
+        animationSpec = infiniteRepeatable(
+            tween(if (active) 2200 else 8000, easing = LinearEasing)
+        ),
         label = "angle"
     )
     Canvas(modifier = modifier) {
@@ -403,6 +496,10 @@ fun JarvisCoreRing(modifier: Modifier = Modifier, color: Color, active: Boolean)
             size = Size(r * 2f, r * 2f),
             style = Stroke(width = 7f, cap = StrokeCap.Round)
         )
-        drawCircle(color = color.copy(alpha = if (active) 0.45f else 0.2f), radius = r * 0.4f, center = c)
+        drawCircle(
+            color = color.copy(alpha = if (active) 0.45f else 0.2f),
+            radius = r * 0.4f,
+            center = c
+        )
     }
 }
