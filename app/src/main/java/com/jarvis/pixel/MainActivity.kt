@@ -153,6 +153,90 @@ fun JarvisAssistantScreen() {
     var lastLongitude by remember { mutableStateOf<Double?>(null) }
     var pendingLocationAction by remember { mutableStateOf("both") }
 
+    // Personalidad ajustable (0 a 100), guardada en preferencias.
+    var kindnessLevel by remember {
+        mutableFloatStateOf(prefs.getInt("personality_kindness", 80).toFloat())
+    }
+    var sarcasmLevel by remember {
+        mutableFloatStateOf(prefs.getInt("personality_sarcasm", 55).toFloat())
+    }
+    var playfulnessLevel by remember {
+        mutableFloatStateOf(prefs.getInt("personality_playfulness", 60).toFloat())
+    }
+    var rudenessLevel by remember {
+        mutableFloatStateOf(prefs.getInt("personality_rudeness", 25).toFloat())
+    }
+    var overlayRunning by remember { mutableStateOf(JarvisOverlayService.isRunning) }
+
+    fun savePersonality() {
+        prefs.edit()
+            .putInt("personality_kindness", kindnessLevel.toInt())
+            .putInt("personality_sarcasm", sarcasmLevel.toInt())
+            .putInt("personality_playfulness", playfulnessLevel.toInt())
+            .putInt("personality_rudeness", rudenessLevel.toInt())
+            .apply()
+    }
+
+    fun personalityPrompt(): String {
+        fun level(value: Float): String = when {
+            value < 20 -> "casi nada"
+            value < 45 -> "un poco"
+            value < 70 -> "bastante"
+            else -> "mucho"
+        }
+        return "Personalidad ajustada por el usuario: amabilidad ${level(kindnessLevel)} " +
+            "(${kindnessLevel.toInt()}/100), sarcasmo ${level(sarcasmLevel)} " +
+            "(${sarcasmLevel.toInt()}/100), picardía y humor pícaro mexicano " +
+            "${level(playfulnessLevel)} (${playfulnessLevel.toInt()}/100), " +
+            "grosería leve ${level(rudenessLevel)} (${rudenessLevel.toInt()}/100). " +
+            "Sé sarcástico con cariño, nunca cruel: la broma va sobre la situación, " +
+            "no contra el usuario. Si la grosería es mayor a cero, puedes soltar " +
+            "de vez en cuando una expresión leve y coloquial de México, con medida " +
+            "y solo si el momento lo aguanta; nada de insultos fuertes ni ofensas. " +
+            "La amabilidad manda: aunque bromees, siempre ayuda de verdad."
+    }
+
+    fun toggleOverlay() {
+        if (JarvisOverlayService.isRunning) {
+            context.startService(
+                Intent(context, JarvisOverlayService::class.java).apply {
+                    action = JarvisOverlayService.ACTION_STOP
+                }
+            )
+            overlayRunning = false
+            statusText = "BURBUJA OCULTA"
+            return
+        }
+        if (!Settings.canDrawOverlays(context)) {
+            val msg = "Para aparecer flotando sobre otras apps necesito el permiso " +
+                "de mostrar sobre otras aplicaciones. Te abro el ajuste."
+            replyText = msg
+            speak(msg)
+            try {
+                context.startActivity(
+                    Intent(
+                        Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                        Uri.parse("package:${context.packageName}")
+                    )
+                )
+            } catch (_: Exception) {
+                context.startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION))
+            }
+            return
+        }
+        val intent = Intent(context, JarvisOverlayService::class.java)
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
+            context.startForegroundService(intent)
+        } else {
+            context.startService(intent)
+        }
+        overlayRunning = true
+        statusText = "JARVIS FLOTANTE ACTIVO"
+        replyText = "Ahí me quedo flotando, con mis anillos naranjas. " +
+            "Tócame para abrirme, arrástrame para moverme y mantén presionado para ocultarme."
+        speak("Ahí me quedo flotando. Tócame cuando me necesites.")
+    }
+
     var mediaVol by remember {
         mutableFloatStateOf(audioManager.getStreamVolume(AudioManager.STREAM_MUSIC).toFloat())
     }
@@ -885,7 +969,8 @@ fun JarvisAssistantScreen() {
                     "preciso y con un toque de ingenio. Habla en español de México, " +
                     "natural y fluido, como una conversación real, nada robótico ni acartonado. " +
                     "Frases cortas y claras, pensado para escucharse en voz alta: " +
-                    "sin listas largas ni URLs. Fecha y hora actuales: $now.$locationContext " +
+                    "sin listas largas ni URLs. " + personalityPrompt() + " " +
+                    "Fecha y hora actuales: $now.$locationContext " +
                     "Si la pregunta requiere datos actuales (noticias, precios, horarios, " +
                     "tráfico, eventos), usa la búsqueda en internet y responde con el dato " +
                     "más reciente, mencionando la fuente por su nombre solo si importa."
@@ -1281,6 +1366,98 @@ fun JarvisAssistantScreen() {
                 Text("Filtro spam", color = cyan, fontSize = 11.sp)
             }
         }
+
+        Spacer(modifier = Modifier.height(14.dp))
+
+        // Personalidad ajustable
+        Text(
+            "Personalidad de JARVIS",
+            color = Color(0xFFFF7A00),
+            fontSize = 15.sp,
+            fontWeight = FontWeight.Bold
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FilterChip(
+                selected = false,
+                onClick = {
+                    kindnessLevel = 90f; sarcasmLevel = 25f
+                    playfulnessLevel = 40f; rudenessLevel = 0f
+                    savePersonality()
+                    speak("Modo amable activado. A tus órdenes, con toda la calma del mundo.")
+                },
+                label = { Text("Amable", fontSize = 11.sp) }
+            )
+            FilterChip(
+                selected = false,
+                onClick = {
+                    kindnessLevel = 80f; sarcasmLevel = 70f
+                    playfulnessLevel = 65f; rudenessLevel = 20f
+                    savePersonality()
+                    speak("Sarcasmo calibrado. No te preocupes, sigo siendo un encanto.")
+                },
+                label = { Text("Sarcástico", fontSize = 11.sp) }
+            )
+            FilterChip(
+                selected = false,
+                onClick = {
+                    kindnessLevel = 75f; sarcasmLevel = 60f
+                    playfulnessLevel = 90f; rudenessLevel = 45f
+                    savePersonality()
+                    speak("Órale, modo pícaro. Esto se va a poner bueno.")
+                },
+                label = { Text("Con picardía", fontSize = 11.sp) }
+            )
+        }
+
+        @Composable
+        fun PersonalitySlider(
+            label: String,
+            value: Float,
+            onChange: (Float) -> Unit
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(label, color = Color.White, fontSize = 13.sp)
+                Text("${value.toInt()}%", color = Color(0xFFFF7A00), fontSize = 13.sp)
+            }
+            Slider(
+                value = value,
+                onValueChange = {
+                    onChange(it)
+                    savePersonality()
+                },
+                valueRange = 0f..100f
+            )
+        }
+
+        PersonalitySlider("Amabilidad", kindnessLevel) { kindnessLevel = it }
+        PersonalitySlider("Sarcasmo", sarcasmLevel) { sarcasmLevel = it }
+        PersonalitySlider("Picardía", playfulnessLevel) { playfulnessLevel = it }
+        PersonalitySlider("Grosería leve", rudenessLevel) { rudenessLevel = it }
+
+        Spacer(modifier = Modifier.height(6.dp))
+
+        // Burbuja flotante animada en segundo plano
+        Button(
+            onClick = { toggleOverlay() },
+            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFFF7A00)),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text(
+                if (overlayRunning) "OCULTAR JARVIS FLOTANTE"
+                else "MOSTRAR JARVIS FLOTANTE",
+                color = Color(0xFF1A0D00),
+                fontWeight = FontWeight.Bold
+            )
+        }
+        Text(
+            text = "Aparece como anillos naranjas animados sobre otras apps. " +
+                "Tócalo para abrir JARVIS, arrástralo para moverlo, mantén presionado para ocultarlo.",
+            color = Color.White.copy(alpha = 0.65f),
+            fontSize = 11.sp
+        )
 
         Spacer(modifier = Modifier.height(14.dp))
 
