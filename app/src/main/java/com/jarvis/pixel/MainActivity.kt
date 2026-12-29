@@ -149,7 +149,7 @@ fun JarvisAssistantScreen() {
     val prefs = remember { context.getSharedPreferences("jarvis_prefs", Context.MODE_PRIVATE) }
     val audioManager = remember { context.getSystemService(Context.AUDIO_SERVICE) as AudioManager }
 
-    var apiKey by remember { mutableStateOf(prefs.getString("gemini_api_key", "").orEmpty()) }
+    var apiKey by remember { mutableStateOf(GeminiClient.cleanApiKey(prefs.getString("gemini_api_key", "").orEmpty())) }
     var promptText by remember { mutableStateOf("") }
     var replyText by remember { mutableStateOf("Listo. Configura tu API Key y activa permisos.") }
     var statusText by remember { mutableStateOf("EN ESPERA // PIXEL 7 PRO") }
@@ -199,7 +199,7 @@ fun JarvisAssistantScreen() {
         mutableStateOf(prefs.getString("ollama_url", "http://192.168.1.100:8765").orEmpty())
     }
     var ollamaModel by remember {
-        mutableStateOf(prefs.getString("ollama_model", "qwen2.5:7b").orEmpty())
+        mutableStateOf(prefs.getString("ollama_model", "qwen2.5:3b").orEmpty())
     }
     var ollamaStatus by remember { mutableStateOf("") }
 
@@ -1910,7 +1910,7 @@ fun JarvisAssistantScreen() {
                 ollamaModel = it
                 saveOllamaSettings()
             },
-            label = { Text("Modelo (ej. qwen2.5:7b)") },
+            label = { Text("Modelo (ej. qwen2.5:3b, ligero)") },
             singleLine = true,
             modifier = Modifier.fillMaxWidth(),
             colors = OutlinedTextFieldDefaults.colors(
@@ -1975,7 +1975,7 @@ fun JarvisAssistantScreen() {
                     OllamaClient.testConnection(ollamaUrl)
                         .onSuccess { models ->
                             ollamaStatus = if (models.isEmpty()) {
-                                "Conectado, pero la PC no tiene modelos. Descarga uno con: ollama pull qwen2.5:7b"
+                                "Conectado, pero la PC no tiene modelos. Descarga uno con: ollama pull qwen2.5:3b"
                             } else {
                                 "Conectado. Modelos en tu PC: ${models.joinToString(", ")}"
                             }
@@ -2045,13 +2045,16 @@ fun JarvisAssistantScreen() {
         OutlinedTextField(
             value = apiKey,
             onValueChange = {
-                apiKey = it
-                prefs.edit().putString("gemini_api_key", it).apply()
+                val cleaned = GeminiClient.cleanApiKey(it)
+                apiKey = cleaned
+                prefs.edit().putString("gemini_api_key", cleaned).apply()
             },
-            label = { Text("Gemini API Key") },
-            placeholder = { Text("Pega aquí tu clave de Gemini") },
+            label = { Text("Gemini API Key (se guarda oculta)") },
+            placeholder = { Text("Pega aquí solo tu clave de Gemini") },
             colors = fieldColors,
             singleLine = true,
+            visualTransformation =
+                androidx.compose.ui.text.input.PasswordVisualTransformation(),
             modifier = Modifier.fillMaxWidth()
         )
     }

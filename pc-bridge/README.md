@@ -13,7 +13,7 @@ cd jarvis-pixel/pc-bridge
 bash install-ubuntu.sh
 ```
 
-El instalador descarga el modelo `qwen2.5:7b` si falta, deja el puente
+El instalador descarga el modelo `qwen2.5:3b` si falta, deja el puente
 como servicio (arranca solo) y te muestra la dirección, por ejemplo
 `http://192.168.1.100:8765`.
 

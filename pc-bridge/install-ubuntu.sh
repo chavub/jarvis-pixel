@@ -2,7 +2,7 @@
 # Instalador de JARVIS Bridge para Ubuntu.
 set -euo pipefail
 
-MODEL="${JARVIS_MODEL:-qwen2.5:7b}"
+MODEL="${JARVIS_MODEL:-qwen2.5:3b}"
 PORT="${JARVIS_PORT:-8765}"
 INSTALL_DIR="$HOME/.local/share/jarvis-bridge"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

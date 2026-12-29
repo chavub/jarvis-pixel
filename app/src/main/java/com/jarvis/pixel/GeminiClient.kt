@@ -18,6 +18,18 @@ object GeminiClient {
         "gemini-2.0-flash"
     )
 
+    /**
+     * Limpia la clave pegada: si el campo trae texto extra (comandos,
+     * saltos de línea, la URL de GitHub), extrae solo la clave real.
+     * Sin esto, Android rechaza la cabecera con "Unexpected char 0x0a".
+     */
+    fun cleanApiKey(raw: String): String {
+        val match = Regex("""(AQ\.[A-Za-z0-9_\-]{20,}|AIza[A-Za-z0-9_\-]{20,})""")
+            .find(raw)
+        if (match != null) return match.value
+        return raw.filter { !it.isWhitespace() }
+    }
+
     suspend fun ask(
         apiKey: String,
         systemPrompt: String,
@@ -31,9 +43,15 @@ object GeminiClient {
         imageBase64: String?,
         useGoogleSearch: Boolean = false
     ): Result<String> = withContext(Dispatchers.IO) {
-        if (apiKey.isBlank()) {
+        val cleanKey = cleanApiKey(apiKey)
+        if (cleanKey.isBlank() || cleanKey.contains("git") ||
+            cleanKey.contains("http") || cleanKey.length < 20
+        ) {
             return@withContext Result.failure(
-                IllegalArgumentException("Falta tu API Key de Gemini")
+                IllegalArgumentException(
+                    "El campo de la API Key trae texto que no es la clave. " +
+                        "Bórralo todo y pega solo tu clave de Gemini."
+                )
             )
         }
         var lastError: Exception? = null
@@ -43,7 +61,7 @@ object GeminiClient {
 
         for ((model, withSearch) in attempts) {
             try {
-                val text = requestOnce(model, apiKey, systemPrompt, userPrompt, imageBase64, withSearch)
+                val text = requestOnce(model, cleanKey, systemPrompt, userPrompt, imageBase64, withSearch)
                 if (text.isNotBlank()) return@withContext Result.success(text)
                 lastError = IllegalStateException("Gemini respondió vacío")
             } catch (e: Exception) {
@@ -68,7 +86,10 @@ object GeminiClient {
             lower.contains("unable to resolve host") ||
                 lower.contains("failed to connect") || lower.contains("timeout") ->
                 "No pude conectarme a internet para llegar a Gemini. Revisa tu Wi-Fi o datos."
-            else -> "Gemini devolvió un error: $msg"
+            lower.contains("unexpected char") || lower.contains("header") ->
+                "El campo de la API Key trae texto extra pegado. Bórralo " +
+                    "todo y pega solo tu clave de Gemini."
+            else -> "Gemini devolvió un error. Revisa tu conexión e inténtalo otra vez."
         }
     }
 
