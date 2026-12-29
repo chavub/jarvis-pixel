@@ -196,47 +196,6 @@ fun JarvisAssistantScreen() {
             "La amabilidad manda: aunque bromees, siempre ayuda de verdad."
     }
 
-    fun toggleOverlay() {
-        if (JarvisOverlayService.isRunning) {
-            context.startService(
-                Intent(context, JarvisOverlayService::class.java).apply {
-                    action = JarvisOverlayService.ACTION_STOP
-                }
-            )
-            overlayRunning = false
-            statusText = "BURBUJA OCULTA"
-            return
-        }
-        if (!Settings.canDrawOverlays(context)) {
-            val msg = "Para aparecer flotando sobre otras apps necesito el permiso " +
-                "de mostrar sobre otras aplicaciones. Te abro el ajuste."
-            replyText = msg
-            speak(msg)
-            try {
-                context.startActivity(
-                    Intent(
-                        Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                        Uri.parse("package:${context.packageName}")
-                    )
-                )
-            } catch (_: Exception) {
-                context.startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION))
-            }
-            return
-        }
-        val intent = Intent(context, JarvisOverlayService::class.java)
-        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
-            context.startForegroundService(intent)
-        } else {
-            context.startService(intent)
-        }
-        overlayRunning = true
-        statusText = "JARVIS FLOTANTE ACTIVO"
-        replyText = "Ahí me quedo flotando, con mis anillos naranjas. " +
-            "Tócame para abrirme, arrástrame para moverme y mantén presionado para ocultarme."
-        speak("Ahí me quedo flotando. Tócame cuando me necesites.")
-    }
-
     var mediaVol by remember {
         mutableFloatStateOf(audioManager.getStreamVolume(AudioManager.STREAM_MUSIC).toFloat())
     }
@@ -379,6 +338,48 @@ fun JarvisAssistantScreen() {
             )
         }
     }
+
+    fun toggleOverlay() {
+        if (JarvisOverlayService.isRunning) {
+            context.startService(
+                Intent(context, JarvisOverlayService::class.java).apply {
+                    action = JarvisOverlayService.ACTION_STOP
+                }
+            )
+            overlayRunning = false
+            statusText = "BURBUJA OCULTA"
+            return
+        }
+        if (!Settings.canDrawOverlays(context)) {
+            val msg = "Para aparecer flotando sobre otras apps necesito el permiso " +
+                "de mostrar sobre otras aplicaciones. Te abro el ajuste."
+            replyText = msg
+            speak(msg)
+            try {
+                context.startActivity(
+                    Intent(
+                        Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                        Uri.parse("package:${context.packageName}")
+                    )
+                )
+            } catch (_: Exception) {
+                context.startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION))
+            }
+            return
+        }
+        val intent = Intent(context, JarvisOverlayService::class.java)
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
+            context.startForegroundService(intent)
+        } else {
+            context.startService(intent)
+        }
+        overlayRunning = true
+        statusText = "JARVIS FLOTANTE ACTIVO"
+        replyText = "Ahí me quedo flotando, con mis anillos naranjas. " +
+            "Tócame para abrirme, arrástrame para moverme y mantén presionado para ocultarme."
+        speak("Ahí me quedo flotando. Tócame cuando me necesites.")
+    }
+
 
     // Apoyo visual: se abre la app de cámara del teléfono (no requiere el
     // permiso CAMERA porque la foto la toma la app de cámara) y al volver,
@@ -1409,33 +1410,10 @@ fun JarvisAssistantScreen() {
             )
         }
 
-        @Composable
-        fun PersonalitySlider(
-            label: String,
-            value: Float,
-            onChange: (Float) -> Unit
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Text(label, color = Color.White, fontSize = 13.sp)
-                Text("${value.toInt()}%", color = Color(0xFFFF7A00), fontSize = 13.sp)
-            }
-            Slider(
-                value = value,
-                onValueChange = {
-                    onChange(it)
-                    savePersonality()
-                },
-                valueRange = 0f..100f
-            )
-        }
-
-        PersonalitySlider("Amabilidad", kindnessLevel) { kindnessLevel = it }
-        PersonalitySlider("Sarcasmo", sarcasmLevel) { sarcasmLevel = it }
-        PersonalitySlider("Picardía", playfulnessLevel) { playfulnessLevel = it }
-        PersonalitySlider("Grosería leve", rudenessLevel) { rudenessLevel = it }
+        PersonalitySlider("Amabilidad", kindnessLevel) { kindnessLevel = it; savePersonality() }
+        PersonalitySlider("Sarcasmo", sarcasmLevel) { sarcasmLevel = it; savePersonality() }
+        PersonalitySlider("Picardía", playfulnessLevel) { playfulnessLevel = it; savePersonality() }
+        PersonalitySlider("Grosería leve", rudenessLevel) { rudenessLevel = it; savePersonality() }
 
         Spacer(modifier = Modifier.height(6.dp))
 
@@ -1475,6 +1453,26 @@ fun JarvisAssistantScreen() {
             modifier = Modifier.fillMaxWidth()
         )
     }
+}
+
+@Composable
+fun PersonalitySlider(
+    label: String,
+    value: Float,
+    onChange: (Float) -> Unit
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Text(label, color = Color.White, fontSize = 13.sp)
+        Text("${value.toInt()}%", color = Color(0xFFFF7A00), fontSize = 13.sp)
+    }
+    Slider(
+        value = value,
+        onValueChange = onChange,
+        valueRange = 0f..100f
+    )
 }
 
 @Composable
