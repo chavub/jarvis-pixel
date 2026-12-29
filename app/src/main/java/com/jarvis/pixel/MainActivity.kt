@@ -2241,14 +2241,16 @@ fun JarvisCoreRing(
             val r2 = baseR * (0.64f + (i % 3) * 0.07f)
             val path = androidx.compose.ui.graphics.Path().apply {
                 moveTo(c.x + (cos(a1) * r1).toFloat(), c.y + (sin(a1) * r1).toFloat())
-                val midA = (a1 + a2) / 2
-                val midR = (r1 + r2) / 2f
-                quadraticBezierTo(
-                    c.x + (cos(midA) * midR).toFloat(),
-                    c.y + (sin(midA) * midR).toFloat(),
-                    c.x + (cos(a2) * r2).toFloat(),
-                    c.y + (sin(a2) * r2).toFloat()
-                )
+                for (step in 1..8) {
+                    val f = step / 8f
+                    val aa = a1 + (a2 - a1) * f
+                    val rr = r1 + (r2 - r1) * f +
+                        sin(f * 3.14159f) * baseR * 0.045f
+                    lineTo(
+                        c.x + (cos(aa) * rr).toFloat(),
+                        c.y + (sin(aa) * rr).toFloat()
+                    )
+                }
             }
             drawPath(
                 path = path,
