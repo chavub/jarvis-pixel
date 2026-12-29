@@ -207,31 +207,36 @@ fun JarvisAssistantScreen() {
 
     // Historial de conversación persistente: JARVIS recuerda el hilo
     // (como Gemini) para continuar tareas y confirmaciones con "sí".
-    val chatHistory = remember {
-        val list = mutableStateListOf<Pair<String, String>>()
+    var chatHistory by remember {
+        val loaded = mutableListOf<Pair<String, String>>()
         try {
-            val arr = org.json.JSONArray(prefs.getString("chat_history", "[]"))
+            val arr = org.json.JSONArray(
+                prefs.getString("chat_history", "[]") ?: "[]"
+            )
             for (i in 0 until arr.length()) {
                 val item = arr.getJSONObject(i)
-                list.add(item.getString("role") to item.getString("text"))
+                loaded.add(item.getString("role") to item.getString("text"))
             }
         } catch (_: Exception) {
         }
-        list
+        mutableStateOf<List<Pair<String, String>>>(loaded)
     }
     fun rememberTurn(role: String, text: String) {
         if (text.isBlank()) return
-        chatHistory.add(role to text.take(1500))
-        while (chatHistory.size > 30) chatHistory.removeAt(0)
+        chatHistory = (chatHistory + (role to text.take(1500))).takeLast(30)
         val arr = org.json.JSONArray()
-        chatHistory.forEach { (r, tx) ->
-            arr.put(org.json.JSONObject().put("role", r).put("text", tx))
+        chatHistory.forEach { turn ->
+            arr.put(
+                org.json.JSONObject()
+                    .put("role", turn.first)
+                    .put("text", turn.second)
+            )
         }
         prefs.edit().putString("chat_history", arr.toString()).apply()
     }
     fun historyTranscript(): String =
-        chatHistory.takeLast(12).joinToString("\n") { (role, text) ->
-            (if (role == "assistant") "JARVIS: " else "José: ") + text
+        chatHistory.takeLast(12).joinToString("\n") { turn ->
+            (if (turn.first == "assistant") "JARVIS: " else "José: ") + turn.second
         }
 
     fun saveOllamaSettings() {
@@ -274,7 +279,7 @@ fun JarvisAssistantScreen() {
         return GeminiClient.askWithImage(
             apiKey, systemPrompt, userPrompt, imageBase64,
             useGoogleSearch = useSearch,
-            history = chatHistory.toList()
+            history = chatHistory
         )
     }
 
@@ -2148,7 +2153,7 @@ fun JarvisAssistantScreen() {
         )
         Spacer(modifier = Modifier.height(12.dp))
         OutlinedButton(onClick = {
-            chatHistory.clear()
+            chatHistory = emptyList()
             prefs.edit().remove("chat_history").apply()
             replyText = "Historial borrado. Empezamos de cero."
         }) {
