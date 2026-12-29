@@ -32,6 +32,40 @@ object OllamaClient {
     suspend fun testConnection(rawUrl: String): Result<List<String>> =
         withContext(Dispatchers.IO) {
             try {
+                // JARVIS Bridge en la PC: /api/health dice si Ollama vive.
+                try {
+                    val health = (URL("${baseUrl(rawUrl)}/api/health")
+                        .openConnection() as HttpURLConnection).apply {
+                        requestMethod = "GET"
+                        connectTimeout = 4000
+                        readTimeout = 6000
+                    }
+                    if (health.responseCode in 200..299) {
+                        val rawHealth = health.inputStream
+                            .bufferedReader(Charsets.UTF_8).readText()
+                        val json = JSONObject(rawHealth)
+                        if (json.optString("bridge") == "jarvis-bridge") {
+                            if (!json.optBoolean("ollama")) {
+                                return@withContext Result.failure(
+                                    IllegalStateException(
+                                        "El puente responde, pero Ollama no está corriendo en la PC"
+                                    )
+                                )
+                            }
+                            val models = mutableListOf<String>()
+                            val arr = json.optJSONArray("models")
+                            if (arr != null) {
+                                for (i in 0 until arr.length()) {
+                                    val name = arr.optString(i)
+                                    if (name.isNotBlank()) models.add(name)
+                                }
+                            }
+                            return@withContext Result.success(models)
+                        }
+                    }
+                } catch (_: Exception) {
+                    // No es el puente: se prueba Ollama directo abajo.
+                }
                 val conn = (URL("${baseUrl(rawUrl)}/api/tags")
                     .openConnection() as HttpURLConnection).apply {
                     requestMethod = "GET"
@@ -78,6 +112,10 @@ object OllamaClient {
             val body = JSONObject().apply {
                 put("model", model.ifBlank { "qwen2.5:7b" })
                 put("stream", false)
+                put("keep_alive", "30m")
+                put("session", "pixel")
+                put("system", systemPrompt)
+                put("prompt", userPrompt)
                 put(
                     "messages",
                     JSONArray()
@@ -125,6 +163,116 @@ object OllamaClient {
                 Result.failure(IllegalStateException("Ollama respondió vacío"))
             } else {
                 Result.success(text)
+            }
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Respuesta en streaming: llama [onSentence] con cada frase completa
+     * en cuanto el modelo la termina, para que JARVIS empiece a hablar
+     * sin esperar toda la respuesta. Devuelve el texto completo.
+     * Funciona con JARVIS Bridge (puerto 8765) y con Ollama directo.
+     */
+    suspend fun askStreaming(
+        rawUrl: String,
+        model: String,
+        systemPrompt: String,
+        userPrompt: String,
+        onSentence: (String) -> Unit
+    ): Result<String> = withContext(Dispatchers.IO) {
+        try {
+            val conn = (URL("${baseUrl(rawUrl)}/api/chat")
+                .openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                doOutput = true
+                connectTimeout = 4000
+                readTimeout = 180000
+            }
+            val body = JSONObject().apply {
+                put("model", model.ifBlank { "qwen2.5:7b" })
+                put("stream", true)
+                put("keep_alive", "30m")
+                put("session", "pixel")
+                put("system", systemPrompt)
+                put("prompt", userPrompt)
+                put(
+                    "messages",
+                    JSONArray()
+                        .put(
+                            JSONObject()
+                                .put("role", "system")
+                                .put("content", systemPrompt)
+                        )
+                        .put(
+                            JSONObject()
+                                .put("role", "user")
+                                .put("content", userPrompt)
+                        )
+                )
+                put(
+                    "options",
+                    JSONObject()
+                        .put("temperature", 0.8)
+                        .put("num_ctx", 4096)
+                        .put("num_predict", 512)
+                )
+            }
+            OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use {
+                it.write(body.toString())
+            }
+            val code = conn.responseCode
+            if (code !in 200..299) {
+                val raw = conn.errorStream?.bufferedReader(Charsets.UTF_8)
+                    ?.readText().orEmpty()
+                return@withContext Result.failure(
+                    IllegalStateException("PC HTTP $code: ${raw.take(200)}")
+                )
+            }
+            val full = StringBuilder()
+            val pending = StringBuilder()
+            conn.inputStream.bufferedReader(Charsets.UTF_8).useLines { lines ->
+                for (line in lines) {
+                    if (line.isBlank()) continue
+                    val chunk = try {
+                        JSONObject(line)
+                    } catch (_: Exception) {
+                        continue
+                    }
+                    val piece = chunk.optJSONObject("message")
+                        ?.optString("content").orEmpty()
+                        .ifBlank { chunk.optString("response") }
+                    if (piece.isEmpty()) continue
+                    full.append(piece)
+                    pending.append(piece)
+                    // Emitir frases completas en cuanto cierran.
+                    var text = pending.toString()
+                    while (true) {
+                        val end = text.indexOfFirst {
+                            it == '.' || it == '!' || it == '?' || it == '\n'
+                        }
+                        if (end < 0 || end >= text.length - 1) break
+                        val sentence = text.substring(0, end + 1).trim()
+                        if (sentence.length >= 12) {
+                            withContext(Dispatchers.Main) { onSentence(sentence) }
+                        }
+                        text = text.substring(end + 1)
+                    }
+                    pending.clear()
+                    pending.append(text)
+                }
+            }
+            val tail = pending.toString().trim()
+            if (tail.isNotBlank()) {
+                withContext(Dispatchers.Main) { onSentence(tail) }
+            }
+            val result = full.toString().trim()
+            if (result.isBlank()) {
+                Result.failure(IllegalStateException("La PC respondió vacío"))
+            } else {
+                Result.success(result)
             }
         } catch (e: Exception) {
             Result.failure(e)

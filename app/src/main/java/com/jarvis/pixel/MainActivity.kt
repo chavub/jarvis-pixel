@@ -196,7 +196,7 @@ fun JarvisAssistantScreen() {
         mutableStateOf(prefs.getBoolean("hybrid_ollama", false))
     }
     var ollamaUrl by remember {
-        mutableStateOf(prefs.getString("ollama_url", "http://192.168.1.100:11434").orEmpty())
+        mutableStateOf(prefs.getString("ollama_url", "http://192.168.1.100:8765").orEmpty())
     }
     var ollamaModel by remember {
         mutableStateOf(prefs.getString("ollama_model", "qwen2.5:7b").orEmpty())
@@ -410,6 +410,15 @@ fun JarvisAssistantScreen() {
                 utteranceId
             )
         }
+    }
+
+    /** Habla una frase encolada, sin interrumpir lo anterior (streaming). */
+    fun speakQueued(text: String) {
+        val clean = text.replace(Regex("[#*_`>]"), "").trim()
+        if (clean.isEmpty()) return
+        val utteranceId = "jarvis_stream_${System.nanoTime()}"
+        lastUtteranceId = utteranceId
+        tts?.speak(clean, TextToSpeech.QUEUE_ADD, null, utteranceId)
     }
 
     fun toggleOverlay() {
@@ -1369,13 +1378,34 @@ fun JarvisAssistantScreen() {
             if (useSearch) {
                 statusText = "BUSCANDO EN INTERNET..."
             }
-            val res = askAi(systemPrompt, aiPrompt, useSearch = useSearch, imageBase64 = photo)
+            // Híbrido con la PC: streaming frase por frase para que
+            // JARVIS empiece a hablar sin esperar toda la respuesta.
+            var spokeStreaming = false
+            val res = if (hybridOllama && !useSearch && photo == null && !translateMode) {
+                statusText = "PENSANDO EN TU PC..."
+                val streamed = OllamaClient.askStreaming(
+                    ollamaUrl, ollamaModel, systemPrompt, aiPrompt
+                ) { sentence ->
+                    spokeStreaming = true
+                    speakQueued(sentence)
+                }
+                if (streamed.isSuccess) {
+                    streamed
+                } else if (apiKey.isNotBlank()) {
+                    // La PC no respondió: respaldo con Gemini.
+                    askAi(systemPrompt, aiPrompt, useSearch = false)
+                } else {
+                    streamed
+                }
+            } else {
+                askAi(systemPrompt, aiPrompt, useSearch = useSearch, imageBase64 = photo)
+            }
             // La foto ya se usó; no la reenviamos en cada pregunta siguiente.
             lastPhotoBase64 = null
             res.onSuccess { out ->
                 replyText = out
                 statusText = "LISTO"
-                speak(out)
+                if (!spokeStreaming) speak(out)
             }.onFailure { err ->
                 replyText = "Error: ${err.message}"
                 statusText = "ERROR DE RED/API"
@@ -1859,7 +1889,7 @@ fun JarvisAssistantScreen() {
                 ollamaUrl = it
                 saveOllamaSettings()
             },
-            label = { Text("Dirección de la PC (ej. http://192.168.1.100:11434)") },
+            label = { Text("Dirección de la PC (ej. http://192.168.1.100:8765)") },
             singleLine = true,
             modifier = Modifier.fillMaxWidth(),
             colors = OutlinedTextFieldDefaults.colors(
