@@ -150,7 +150,7 @@ fun JarvisOrb(
         val shake = if (state == OrbState.ERROR) sin(angle * 0.55f) * size.minDimension * 0.006f else 0f
         val center = Offset(size.width / 2f + shake, size.height / 2f)
         val maxR = size.minDimension / 2f
-        val coreR = maxR * 0.315f * pulse * (1f + voice * 0.12f)
+        val coreR = maxR * 0.29f * pulse * (1f + voice * 0.12f)
         val focal = maxR * 3.4f // distancia focal: perspectiva suave pero real
         val rad = PI.toFloat() / 180f
         val t = angle * rad
@@ -214,17 +214,22 @@ fun JarvisOrb(
             OrbState.SPEAKING -> voice * 0.22f
             else -> 0f
         }
-        val ringR = floatArrayOf(0.66f, 0.545f, 0.435f)
-        val ringTube = floatArrayOf(0.030f, 0.024f, 0.019f)
+        val ringR = floatArrayOf(0.68f, 0.565f, 0.455f)
+        val ringTube = floatArrayOf(0.034f, 0.027f, 0.021f)
         val ringTilt = floatArrayOf(
-            1.12f + 0.16f * sin(t * 0.7f) - openBoost,
-            0.62f + 0.22f * sin(t * 0.53f + 1.7f) + openBoost * 0.6f,
-            1.38f + 0.12f * sin(t * 0.91f + 3.4f)
+            0.88f + 0.20f * sin(t * 0.7f) - openBoost,
+            0.48f + 0.24f * sin(t * 0.53f + 1.7f) + openBoost * 0.6f,
+            1.08f + 0.16f * sin(t * 0.91f + 3.4f)
         )
-        val ringPrec = floatArrayOf(0.55f, -0.85f, 1.25f)
+        // Precesión oscilante: el conjunto respira en 3D sin aplanarse de canto.
+        val ringPrec = floatArrayOf(
+            -0.55f + 0.5f * sin(t * 0.55f),
+            0.65f + 0.55f * sin(t * 0.42f + 1.2f),
+            -1.05f + 0.45f * sin(t * 0.68f + 2.6f)
+        )
         val ringPhase = floatArrayOf(t * 1.0f, -t * 1.45f, t * 0.8f + 0.7f)
         val ringPeriod = floatArrayOf(150f, 118f, 205f)
-        val ringDuty = floatArrayOf(0.74f, 0.68f, 0.82f)
+        val ringDuty = floatArrayOf(0.80f, 0.74f, 0.86f)
         val steps = 108
 
         var sc = 0
@@ -232,7 +237,7 @@ fun JarvisOrb(
             val radius = maxR * ringR[ring] * (1f + voice * 0.03f)
             val tube = maxR * ringTube[ring] * (1f + energy * 0.25f)
             val tilt = ringTilt[ring]
-            val prec = t * ringPrec[ring] + ring * 1.05f
+            val prec = ringPrec[ring]
             val cosT = cos(tilt); val sinT = sin(tilt)
             val cosP = cos(prec); val sinP = sin(prec)
             // Punto anterior proyectado para trazar el segmento continuo.
@@ -273,7 +278,7 @@ fun JarvisOrb(
                 // Especular: reflejo de la luz hacia el espectador (0,0,-1).
                 val hx = LIGHT_X; val hy = LIGHT_Y; val hz = LIGHT_Z - 1f
                 val hl = sqrt(hx * hx + hy * hy + hz * hz)
-                val spec = max(0f, (mx * hx + my * hy + mz * hz) / hl).pow(26f)
+                val spec = max(0f, (mx * hx + my * hy + mz * hz) / hl).pow(42f)
                 val scale = focal / (focal + z)
                 val sx = center.x + x * scale
                 val sy = center.y + y * scale
@@ -333,7 +338,7 @@ fun JarvisOrb(
                 // Sombreado: sombra profunda -> color -> luz -> destello blanco.
                 var col = lerp(deep, base, 0.22f + diff * 0.78f)
                 col = lerp(col, secondary, diff * diff * 0.45f)
-                col = lerp(col, Color.White, spec * 0.85f)
+                col = lerp(col, Color.White, spec * 0.65f)
                 val depthFade = if (front) 1f else 0.62f
                 val start = Offset(buffers.seg[o], buffers.seg[o + 1])
                 val end = Offset(buffers.seg[o + 2], buffers.seg[o + 3])
