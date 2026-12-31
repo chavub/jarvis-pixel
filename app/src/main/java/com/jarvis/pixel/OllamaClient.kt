@@ -17,7 +17,7 @@ import java.net.URL
  * pregunta primero a Ollama en la PC; si la PC no responde, cae a Gemini.
  * La PC debe tener Ollama escuchando en la red:
  *   OLLAMA_HOST=0.0.0.0:11434 ollama serve
- * y el modelo descargado, por ejemplo:  ollama pull qwen2.5:7b
+ * y el modelo descargado, por ejemplo:  ollama pull qwen2.5:1.5b
  */
 object OllamaClient {
 
@@ -147,7 +147,7 @@ object OllamaClient {
                 readTimeout = 90000
             }
             val body = JSONObject().apply {
-                put("model", model.ifBlank { "qwen2.5:7b" })
+                put("model", model.ifBlank { "qwen2.5:1.5b" })
                 put("stream", false)
                 put("keep_alive", "60m")
                 put("session", "pixel")
@@ -229,7 +229,7 @@ object OllamaClient {
                 readTimeout = 180000
             }
             val body = JSONObject().apply {
-                put("model", model.ifBlank { "qwen2.5:7b" })
+                put("model", model.ifBlank { "qwen2.5:1.5b" })
                 put("stream", true)
                 put("keep_alive", "60m")
                 put("session", "pixel")
