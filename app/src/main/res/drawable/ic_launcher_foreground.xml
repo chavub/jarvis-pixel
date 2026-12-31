@@ -1,45 +1,16 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Logo JARVIS: anillos naranjas de voz sobre fondo oscuro, con un punto cian. -->
+<!-- JARVIS Uno: orbe de anillos segmentados, identidad propia. -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
-    android:width="108dp"
-    android:height="108dp"
-    android:viewportWidth="108"
-    android:viewportHeight="108">
-
-    <!-- Anillo exterior -->
-    <path
-        android:pathData="M54,16 a38,38 0 1,0 0.1,0"
-        android:strokeWidth="5"
-        android:strokeColor="#FF5500"
-        android:strokeLineCap="round"
-        android:fillColor="#00000000" />
-
-    <!-- Anillo medio, abierto -->
-    <path
-        android:pathData="M28.6,44.8 A27,27 0 1,1 58.7,80.6"
-        android:strokeWidth="6"
-        android:strokeColor="#FF7A00"
-        android:strokeLineCap="round"
-        android:fillColor="#00000000" />
-
-    <!-- Anillo interior, abierto al otro lado -->
-    <path
-        android:pathData="M69.6,45 A18,18 0 1,0 63,69.6"
-        android:strokeWidth="5"
-        android:strokeColor="#FFB347"
-        android:strokeLineCap="round"
-        android:fillColor="#00000000" />
-
-    <!-- Núcleo -->
-    <path
-        android:pathData="M54,46 a8,8 0 1,0 0.1,0"
-        android:fillColor="#FF7A00" />
-    <path
-        android:pathData="M54,50.5 a3.5,3.5 0 1,0 0.1,0"
-        android:fillColor="#FFE0B2" />
-
-    <!-- Punto cian de acento -->
-    <path
-        android:pathData="M84,24 a4,4 0 1,0 0.1,0"
-        android:fillColor="#00E5FF" />
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="108" android:viewportHeight="108">
+    <path android:pathData="M54,13 A41,41 0 0,1 90.5,34.5" android:strokeWidth="5" android:strokeColor="#FF7A1A" android:strokeLineCap="round" android:fillColor="#00000000" />
+    <path android:pathData="M95,54 A41,41 0 0,1 74,89.5" android:strokeWidth="5" android:strokeColor="#FFB347" android:strokeLineCap="round" android:fillColor="#00000000" />
+    <path android:pathData="M54,95 A41,41 0 0,1 17.5,73.5" android:strokeWidth="5" android:strokeColor="#FF5E00" android:strokeLineCap="round" android:fillColor="#00000000" />
+    <path android:pathData="M13,54 A41,41 0 0,1 34,18.5" android:strokeWidth="5" android:strokeColor="#FFB347" android:strokeLineCap="round" android:fillColor="#00000000" />
+    <path android:pathData="M27,40 A29,29 0 1,1 62,81.8" android:strokeWidth="6" android:strokeColor="#FF7A1A" android:strokeLineCap="round" android:fillColor="#00000000" />
+    <path android:pathData="M72,35 A20,20 0 1,0 68,69" android:strokeWidth="5" android:strokeColor="#FFD9A8" android:strokeLineCap="round" android:fillColor="#00000000" />
+    <path android:pathData="M54,43 a11,11 0 1,0 0.1,0" android:fillColor="#FF7A1A" />
+    <path android:pathData="M54,49 a5,5 0 1,0 0.1,0" android:fillColor="#FFF3E8" />
+    <path android:pathData="M86,22 a3.5,3.5 0 1,0 0.1,0" android:fillColor="#FFE0B2" />
+    <path android:pathData="M22,86 a2.8,2.8 0 1,0 0.1,0" android:fillColor="#FFB347" />
 </vector>
