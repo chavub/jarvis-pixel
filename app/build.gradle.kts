@@ -44,26 +44,3 @@ dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
 }
 
-// Temporary diagnostic: push failure stack to diagnostic branch.
-gradle.buildFinished {
-    val failure = this.failure
-    if (failure != null) {
-        try {
-            val root = rootProject.projectDir
-            val stack = java.io.StringWriter()
-            failure.printStackTrace(java.io.PrintWriter(stack))
-            java.io.File(root, "build-diagnostic.txt").writeText(stack.toString())
-            fun git(vararg args: String) {
-                val p = ProcessBuilder(listOf("git") + args.toList())
-                    .directory(root).redirectErrorStream(true).start()
-                p.inputStream.readBytes(); p.waitFor()
-            }
-            git("config", "user.email", "diagnostic@jarvis.local")
-            git("config", "user.name", "JARVIS diagnostic")
-            git("add", "-f", "build-diagnostic.txt")
-            git("commit", "-m", "Build diagnostic")
-            git("push", "--force", "origin", "HEAD:refs/heads/build-diagnostic")
-        } catch (_: Exception) {
-        }
-    }
-}
