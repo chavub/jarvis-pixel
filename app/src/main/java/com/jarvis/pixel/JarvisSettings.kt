@@ -361,7 +361,7 @@ internal fun SettingsScreen(
         }
         Spacer(Modifier.height(10.dp))
         Text(
-            "JARVIS Uno v4.1 · Hecho solo para $ownerName · " +
+            "JARVIS Uno v4.3 · Hecho solo para $ownerName · " +
                 "Historial, memoria y huella viven en tu Pixel.",
             color = palette.muted, fontSize = 12.sp
         )

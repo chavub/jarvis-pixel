@@ -446,26 +446,22 @@ class JarvisOverlayService : Service() {
         }
     }
 
-    /**
-     * Mini-orbe 3D: anillos toroidales inclinados con oclusión frente/atrás,
-     * sombreado por luz y esfera con destello, igual que el orbe principal.
-     */
+    /** Mini-orbe 2D (restaurado en v4.3): anillos, núcleo y partículas. */
     private class OrbView(context: Context, private val mainColor: Int) : View(context) {
         var state: Int = 0 // 0 idle, 1 escuchando, 2 pensando, 3 hablando
         var level: Float = 0f
         private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
-        private val rect = RectF()
         private var angle = 0f
-        private val handler = Handler(Looper.getMainLooper())
         private val ticker = object : Runnable {
             override fun run() {
                 angle = (angle + when (state) {
-                    2 -> 3.4f; 1 -> 1.9f; 3 -> 1.4f; else -> 0.55f
+                    2 -> 4.5f; 1 -> 2.2f; 3 -> 1.6f; else -> 0.7f
                 }) % 360f
                 invalidate()
-                handler.postDelayed(this, 24)
+                handler.postDelayed(this, 33)
             }
         }
+        private val handler = Handler(Looper.getMainLooper())
 
         override fun onAttachedToWindow() {
             super.onAttachedToWindow()
@@ -477,15 +473,10 @@ class JarvisOverlayService : Service() {
             super.onDetachedFromWindow()
         }
 
-        private fun shade(factor: Float, alpha: Int): Int {
-            val r = (Color.red(mainColor) * factor).toInt().coerceIn(0, 255)
-            val g = (Color.green(mainColor) * factor).toInt().coerceIn(0, 255)
-            val b = (Color.blue(mainColor) * factor).toInt().coerceIn(0, 255)
-            return Color.argb(alpha, r, g, b)
-        }
-
         override fun onDraw(canvas: Canvas) {
             super.onDraw(canvas)
+            if (width <= 1 || height <= 1) return
+            if (!level.isFinite()) level = 0f
             val cx = width / 2f
             val cy = height / 2f
             val maxR = minOf(width, height) / 2f
@@ -494,101 +485,62 @@ class JarvisOverlayService : Service() {
                 2 -> 0.65f
                 else -> 0.35f
             }
-            val t = Math.toRadians(angle.toDouble())
-
-            // Halo
             paint.style = Paint.Style.FILL
             paint.shader = RadialGradient(
                 cx, cy, maxR,
-                intArrayOf(shade(1f, (95 * energy).toInt()), Color.TRANSPARENT),
+                intArrayOf(
+                    Color.argb((90 * energy).toInt(), Color.red(mainColor),
+                        Color.green(mainColor), Color.blue(mainColor)),
+                    Color.TRANSPARENT
+                ),
                 null, Shader.TileMode.CLAMP
             )
             canvas.drawCircle(cx, cy, maxR, paint)
             paint.shader = null
 
-            // Anillo inclinado: arco trasero oscuro, luego esfera, luego
-            // arco delantero brillante y más grueso (perspectiva + luz).
-            fun ring3d(radius: Float, tube: Float, tilt: Float, rot: Float, phase: Float, front: Boolean) {
-                val ry = radius * cos(tilt.toDouble()).toFloat().coerceAtLeast(0.16f)
-                canvas.save()
-                canvas.rotate(rot, cx, cy)
-                rect.set(cx - radius, cy - ry, cx + radius, cy + ry)
-                paint.style = Paint.Style.STROKE
-                paint.strokeCap = Paint.Cap.ROUND
-                // Segmentos con huecos que giran (phase) en cada mitad.
-                for (seg in 0 until 3) {
-                    val start = phase + seg * 120f
-                    // Recorta el segmento a la mitad trasera (180..360) o delantera (0..180).
-                    var s = start % 360f
-                    if (s < 0) s += 360f
-                    val sweep = 86f
-                    val lo = if (front) 0f else 180f
-                    val hi = if (front) 180f else 360f
-                    val a = maxOf(s, lo)
-                    val b = minOf(s + sweep, hi)
-                    if (b > a) {
-                        val light = if (front) 1.25f else 0.45f
-                        paint.color = shade(light, if (front) 255 else 165)
-                        paint.strokeWidth = tube * (if (front) 1.18f else 0.82f)
-                        canvas.drawArc(rect, a, b - a, false, paint)
-                        if (front) {
-                            paint.color = Color.argb(150, 255, 240, 220)
-                            paint.strokeWidth = tube * 0.34f
-                            canvas.drawArc(rect, a, (b - a) * 0.55f, false, paint)
-                        }
-                    }
-                    // Segmento que cruza el borde de la mitad.
-                    if (s + sweep > 360f) {
-                        val a2 = maxOf(0f, lo)
-                        val b2 = minOf(s + sweep - 360f, hi)
-                        if (b2 > a2 && front) {
-                            paint.color = shade(1.25f, 255)
-                            paint.strokeWidth = tube * 1.18f
-                            canvas.drawArc(rect, a2, b2 - a2, false, paint)
-                        }
-                    }
-                }
-                canvas.restore()
+            paint.style = Paint.Style.STROKE
+            paint.strokeCap = Paint.Cap.ROUND
+            fun ring(radius: Float, start: Float, sweep: Float, widthPx: Float, alpha: Int) {
+                paint.color = Color.argb(
+                    alpha, Color.red(mainColor), Color.green(mainColor), Color.blue(mainColor)
+                )
+                paint.strokeWidth = widthPx
+                canvas.drawArc(
+                    RectF(cx - radius, cy - radius, cx + radius, cy + radius),
+                    start, sweep, false, paint
+                )
             }
+            ring(maxR * 0.72f, angle, 125f, maxR * 0.07f, 255)
+            ring(maxR * 0.72f, angle + 165f, 70f, maxR * 0.07f, 170)
+            ring(maxR * 0.72f, angle + 265f, 55f, maxR * 0.07f, 120)
+            ring(maxR * 0.56f, -angle * 1.4f, 150f, maxR * 0.055f, 220)
+            ring(maxR * 0.56f, -angle * 1.4f + 200f, 90f, maxR * 0.055f, 140)
+            ring(maxR * 0.42f, angle * 0.7f + 30f, 210f, maxR * 0.045f, 200)
 
-            val tilt1 = 1.05f + 0.18f * sin(t * 0.7).toFloat()
-            val tilt2 = 0.58f + 0.22f * sin(t * 0.53 + 1.7).toFloat()
-            ring3d(maxR * 0.68f, maxR * 0.075f, tilt1, -24f, angle, front = false)
-            ring3d(maxR * 0.54f, maxR * 0.06f, tilt2, 32f, -angle * 1.4f, front = false)
-
-            // Esfera con terminador y destello
-            val coreR = maxR * 0.30f * (1f + level * 0.16f)
-            paint.style = Paint.Style.FILL
-            paint.shader = RadialGradient(
-                cx - coreR * 0.38f, cy - coreR * 0.42f, coreR * 1.75f,
-                intArrayOf(Color.WHITE, shade(1.3f, 255), mainColor, shade(0.32f, 255)),
-                floatArrayOf(0f, 0.32f, 0.68f, 1f), Shader.TileMode.CLAMP
-            )
-            canvas.drawCircle(cx, cy, coreR, paint)
-            paint.shader = null
-            paint.color = Color.argb(200, 255, 255, 255)
-            canvas.drawCircle(cx - coreR * 0.34f, cy - coreR * 0.4f, coreR * 0.2f, paint)
-            paint.color = Color.WHITE
-            canvas.drawCircle(cx, cy, coreR * 0.2f * (1f + level * 0.4f), paint)
-
-            ring3d(maxR * 0.68f, maxR * 0.075f, tilt1, -24f, angle, front = true)
-            ring3d(maxR * 0.54f, maxR * 0.06f, tilt2, 32f, -angle * 1.4f, front = true)
-
-            // Partículas con profundidad (frente: grandes y brillantes)
             paint.style = Paint.Style.FILL
             for (i in 0 until 14) {
                 val orbit = maxR * (0.5f + (i % 4) * 0.07f)
-                val a = t * (0.7 + (i % 3) * 0.3) + i * 2.4
-                val depth = (sin(a) * 0.5 + 0.5).toFloat()
+                val a = Math.toRadians((angle * (0.7f + (i % 3) * 0.3f) + i * 137.5f).toDouble())
                 paint.color = Color.argb(
-                    (70 + 170 * depth * energy).toInt().coerceAtMost(255), 255, 226, 190
+                    (120 + 100 * energy).toInt().coerceAtMost(255),
+                    255, 220, 180
                 )
                 canvas.drawCircle(
                     cx + (cos(a) * orbit).toFloat(),
-                    cy + (sin(a) * orbit * 0.72).toFloat(),
-                    maxR * 0.014f * (0.6f + depth), paint
+                    cy + (sin(a) * orbit).toFloat(),
+                    maxR * 0.025f, paint
                 )
             }
+            val coreR = maxR * 0.30f * (1f + level * 0.18f)
+            paint.shader = RadialGradient(
+                cx - coreR * 0.3f, cy - coreR * 0.35f, coreR * 1.8f,
+                intArrayOf(Color.WHITE, mainColor, Color.TRANSPARENT),
+                null, Shader.TileMode.CLAMP
+            )
+            canvas.drawCircle(cx, cy, coreR * 1.45f, paint)
+            paint.shader = null
+            paint.color = Color.WHITE
+            canvas.drawCircle(cx, cy, coreR * 0.22f, paint)
         }
     }
 }
