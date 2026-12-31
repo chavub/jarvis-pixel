@@ -33,6 +33,55 @@ android {
     }
 }
 
+// Temporary diagnostic: capture build log + failure and push to a
+// diagnostic branch (workflow only triggers on main). Remove after fix.
+val diagnosticLog = StringBuilder()
+try {
+    val gradleInternal = gradle as org.gradle.api.internal.GradleInternal
+    val loggingManager = gradleInternal.services.get(
+        org.gradle.internal.logging.LoggingManagerInternal::class.java
+    )
+    loggingManager.addOutputEventListener { event ->
+        try {
+            val message = event.javaClass.getMethod("getMessage").invoke(event)?.toString()
+            if (!message.isNullOrBlank()) {
+                synchronized(diagnosticLog) { diagnosticLog.append(message).append('\n') }
+            }
+        } catch (_: Exception) {
+        }
+    }
+} catch (_: Exception) {
+}
+gradle.buildFinished {
+    val failure = this.failure
+    if (failure != null) {
+        try {
+            val root = rootProject.projectDir
+            val report = java.io.File(root, "build-diagnostic.txt")
+            val stack = java.io.StringWriter()
+            failure.printStackTrace(java.io.PrintWriter(stack))
+            synchronized(diagnosticLog) {
+                report.writeText(
+                    "FAILURE STACK:\n" + stack.toString() +
+                        "\n\nCAPTURED LOG (last 60000 chars):\n" +
+                        diagnosticLog.toString().takeLast(60000)
+                )
+            }
+            fun git(vararg args: String) {
+                ProcessBuilder(listOf("git") + args.toList())
+                    .directory(root).redirectErrorStream(true).start()
+                    .apply { inputStream.readBytes(); waitFor() }
+            }
+            git("config", "user.email", "diagnostic@jarvis.local")
+            git("config", "user.name", "JARVIS diagnostic")
+            git("add", "-f", "build-diagnostic.txt")
+            git("commit", "-m", "Build diagnostic log")
+            git("push", "--force", "origin", "HEAD:refs/heads/build-diagnostic")
+        } catch (_: Exception) {
+        }
+    }
+}
+
 dependencies {
     implementation("androidx.core:core-ktx:1.13.1")
     implementation("androidx.activity:activity-compose:1.9.1")
