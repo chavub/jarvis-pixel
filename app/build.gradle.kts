@@ -11,8 +11,8 @@ android {
         applicationId = "com.jarvis.pixel"
         minSdk = 26
         targetSdk = 34
-        versionCode = 22
-        versionName = "4.1"
+        versionCode = 23
+        versionName = "4.2"
     }
 
     buildFeatures {

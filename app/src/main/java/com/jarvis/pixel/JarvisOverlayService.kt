@@ -67,10 +67,10 @@ class JarvisOverlayService : Service() {
     private val handler = Handler(Looper.getMainLooper())
 
     private val prefs by lazy { getSharedPreferences("jarvis_prefs", MODE_PRIVATE) }
-    private val ownerName get() = prefs.getString("owner_name", "José") ?: "José"
-    private val assistantName get() = prefs.getString("assistant_name", "JARVIS") ?: "JARVIS"
+    private val ownerName get() = JarvisPrefs.string(prefs, "owner_name", "José").ifBlank { "José" }
+    private val assistantName get() = JarvisPrefs.string(prefs, "assistant_name", "JARVIS").ifBlank { "JARVIS" }
     private val paletteColor: Int
-        get() = when (prefs.getString("palette", "forja")) {
+        get() = when (JarvisPrefs.string(prefs, "palette", "forja")) {
             "arc" -> Color.rgb(56, 189, 248)
             "esmeralda" -> Color.rgb(52, 211, 153)
             "violeta" -> Color.rgb(167, 139, 250)
@@ -409,10 +409,9 @@ class JarvisOverlayService : Service() {
         panelText?.text = "“$question”"
         panelStatus?.text = "Pensando…"
         panelOrb?.state = 2
-        val apiKey = prefs.getString("gemini_api_key", "") ?: ""
-        val ollamaUrl = prefs.getString("ollama_url", "http://192.168.1.100:8765")
-            ?: "http://192.168.1.100:8765"
-        val model = prefs.getString("ollama_model", "qwen2.5:1.5b") ?: "qwen2.5:1.5b"
+        val apiKey = JarvisPrefs.string(prefs, "gemini_api_key", "")
+        val ollamaUrl = JarvisPrefs.string(prefs, "ollama_url", "http://192.168.1.100:8765")
+        val model = JarvisPrefs.string(prefs, "ollama_model", "qwen2.5:1.5b")
         val system = "Eres $assistantName, asistente personal exclusivo de $ownerName. " +
             "Español mexicano, ingenio seco con picardía, breve para voz. " +
             "Si pide abrir apps, rutas o alarmas, dile que lo haga en la app " +

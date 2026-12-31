@@ -140,12 +140,8 @@ private fun normalize(value: String): String =
         .replace(Regex("\\s+"), " ")
         .trim()
 
-private fun loadStringList(prefs: SharedPreferences, key: String): List<String> = try {
-    val arr = JSONArray(prefs.getString(key, "[]") ?: "[]")
-    List(arr.length()) { arr.optString(it) }.filter { it.isNotBlank() }
-} catch (_: Exception) {
-    emptyList()
-}
+private fun loadStringList(prefs: SharedPreferences, key: String): List<String> =
+    JarvisPrefs.stringList(prefs, key)
 
 private fun saveStringList(prefs: SharedPreferences, key: String, values: List<String>) {
     prefs.edit().putString(key, JSONArray(values).toString()).apply()
@@ -154,38 +150,42 @@ private fun saveStringList(prefs: SharedPreferences, key: String, values: List<S
 @Composable
 private fun JarvisUnoApp(startListening: Boolean) {
     val context = LocalContext.current
-    val prefs = remember { context.getSharedPreferences("jarvis_prefs", Context.MODE_PRIVATE) }
+    val prefs = remember {
+        context.getSharedPreferences("jarvis_prefs", Context.MODE_PRIVATE).also {
+            JarvisPrefs.migrateLegacy(it)
+        }
+    }
     val scope = rememberCoroutineScope()
 
-    var paletteId by remember { mutableStateOf(prefs.getString("palette", "forja") ?: "forja") }
+    var paletteId by remember { mutableStateOf(JarvisPrefs.string(prefs, "palette", "forja")) }
     val palette = JarvisPalettes.byId(paletteId)
-    var onboarded by remember { mutableStateOf(prefs.getBoolean("uno_onboarded", false)) }
+    var onboarded by remember { mutableStateOf(JarvisPrefs.boolean(prefs, "uno_onboarded", false)) }
     var showSettings by remember { mutableStateOf(false) }
-    var ownerName by remember { mutableStateOf(prefs.getString("owner_name", "José") ?: "José") }
-    var assistantName by remember { mutableStateOf(prefs.getString("assistant_name", "JARVIS") ?: "JARVIS") }
-    var apiKey by remember { mutableStateOf(prefs.getString("gemini_api_key", "") ?: "") }
+    var ownerName by remember { mutableStateOf(JarvisPrefs.string(prefs, "owner_name", "José").ifBlank { "José" }) }
+    var assistantName by remember { mutableStateOf(JarvisPrefs.string(prefs, "assistant_name", "JARVIS").ifBlank { "JARVIS" }) }
+    var apiKey by remember { mutableStateOf(JarvisPrefs.string(prefs, "gemini_api_key", "")) }
     var ollamaUrl by remember {
-        mutableStateOf(prefs.getString("ollama_url", "http://192.168.1.100:8765") ?: "http://192.168.1.100:8765")
+        mutableStateOf(JarvisPrefs.string(prefs, "ollama_url", "http://192.168.1.100:8765"))
     }
     var ollamaModel by remember {
-        mutableStateOf(prefs.getString("ollama_model", "qwen2.5:1.5b") ?: "qwen2.5:1.5b")
+        mutableStateOf(JarvisPrefs.string(prefs, "ollama_model", "qwen2.5:1.5b"))
     }
-    var usePcFirst by remember { mutableStateOf(prefs.getBoolean("use_ollama", true)) }
+    var usePcFirst by remember { mutableStateOf(JarvisPrefs.boolean(prefs, "use_ollama", true)) }
     var pcConnected by remember { mutableStateOf(false) }
 
-    var kindness by remember { mutableFloatStateOf(prefs.getFloat("p_amabilidad", 80f)) }
-    var sarcasm by remember { mutableFloatStateOf(prefs.getFloat("p_sarcasmo", 55f)) }
-    var mischief by remember { mutableFloatStateOf(prefs.getFloat("p_picardia", 60f)) }
-    var roughness by remember { mutableFloatStateOf(prefs.getFloat("p_groseria", 25f)) }
-    var learnEnabled by remember { mutableStateOf(prefs.getBoolean("learn_enabled", true)) }
-    var onlyMyVoice by remember { mutableStateOf(prefs.getBoolean("only_my_voice", false)) }
-    var continuous by remember { mutableStateOf(prefs.getBoolean("continuous", true)) }
-    var speakReplies by remember { mutableStateOf(prefs.getBoolean("speak_replies", true)) }
-    var britishVoice by remember { mutableStateOf(prefs.getBoolean("british_voice", false)) }
-    var voiceRate by remember { mutableFloatStateOf(prefs.getFloat("voice_rate", 1.0f)) }
-    var voicePitch by remember { mutableFloatStateOf(prefs.getFloat("voice_pitch", 1.0f)) }
-    var homePlace by remember { mutableStateOf(prefs.getString("place_home", "") ?: "") }
-    var workPlace by remember { mutableStateOf(prefs.getString("place_work", "") ?: "") }
+    var kindness by remember { mutableFloatStateOf(JarvisPrefs.float(prefs, "p_amabilidad", 80f, 0f, 100f)) }
+    var sarcasm by remember { mutableFloatStateOf(JarvisPrefs.float(prefs, "p_sarcasmo", 55f, 0f, 100f)) }
+    var mischief by remember { mutableFloatStateOf(JarvisPrefs.float(prefs, "p_picardia", 60f, 0f, 100f)) }
+    var roughness by remember { mutableFloatStateOf(JarvisPrefs.float(prefs, "p_groseria", 25f, 0f, 100f)) }
+    var learnEnabled by remember { mutableStateOf(JarvisPrefs.boolean(prefs, "learn_enabled", true)) }
+    var onlyMyVoice by remember { mutableStateOf(JarvisPrefs.boolean(prefs, "only_my_voice", false)) }
+    var continuous by remember { mutableStateOf(JarvisPrefs.boolean(prefs, "continuous", true)) }
+    var speakReplies by remember { mutableStateOf(JarvisPrefs.boolean(prefs, "speak_replies", true)) }
+    var britishVoice by remember { mutableStateOf(JarvisPrefs.boolean(prefs, "british_voice", false)) }
+    var voiceRate by remember { mutableFloatStateOf(JarvisPrefs.float(prefs, "voice_rate", 1.0f, 0.5f, 1.6f)) }
+    var voicePitch by remember { mutableFloatStateOf(JarvisPrefs.float(prefs, "voice_pitch", 1.0f, 0.5f, 1.6f)) }
+    var homePlace by remember { mutableStateOf(JarvisPrefs.string(prefs, "place_home", "")) }
+    var workPlace by remember { mutableStateOf(JarvisPrefs.string(prefs, "place_work", "")) }
 
     val turns = remember { mutableStateListOf<ChatTurn>() }
     var profileFacts by remember { mutableStateOf(loadStringList(prefs, "user_profile")) }
@@ -219,13 +219,31 @@ private fun JarvisUnoApp(startListening: Boolean) {
             if (best != null) engine.voice = best
         } catch (_: Exception) {
         }
-        engine.setSpeechRate(voiceRate)
-        engine.setPitch(if (britishVoice) 0.82f else voicePitch)
-    }
-    DisposableEffect(Unit) {
-        val engine = TextToSpeech(context) { st ->
-            if (st == TextToSpeech.SUCCESS) applyVoice(tts)
+        try {
+            engine.setSpeechRate(
+                voiceRate.takeIf { it.isFinite() }?.coerceIn(0.5f, 1.6f) ?: 1.0f
+            )
+            engine.setPitch(
+                if (britishVoice) 0.82f
+                else voicePitch.takeIf { it.isFinite() }?.coerceIn(0.5f, 1.6f) ?: 1.0f
+            )
+        } catch (_: Exception) {
         }
+    }
+    DisposableEffect(onboarded) {
+        if (!onboarded) {
+            // Nada de servicios pesados antes de pasar el onboarding:
+            // el arranque debe pintar la primera pantalla y ya.
+            return@DisposableEffect onDispose { }
+        }
+        val engine = try {
+            TextToSpeech(context) { st ->
+                if (st == TextToSpeech.SUCCESS) applyVoice(tts)
+            }
+        } catch (_: Exception) {
+            null
+        }
+        if (engine == null) return@DisposableEffect onDispose { }
         tts = engine
         engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
             override fun onStart(id: String?) {
@@ -246,7 +264,10 @@ private fun JarvisUnoApp(startListening: Boolean) {
                 Handler(Looper.getMainLooper()).post { orbState = OrbState.IDLE }
             }
         })
-        onDispose { engine.stop(); engine.shutdown() }
+        onDispose {
+            try { engine.stop(); engine.shutdown() } catch (_: Exception) {}
+            if (tts === engine) tts = null
+        }
     }
     fun speak(text: String, flush: Boolean = true) {
         if (!speakReplies && flush) return
@@ -275,9 +296,10 @@ private fun JarvisUnoApp(startListening: Boolean) {
         while (turns.size > 120) turns.removeAt(0)
         saveTurns()
     }
-    LaunchedEffect(Unit) {
+    LaunchedEffect(onboarded) {
+        if (!onboarded) return@LaunchedEffect
         try {
-            val raw = prefs.getString("uno_history", null)
+            val raw = JarvisPrefs.string(prefs, "uno_history", "")
             if (!raw.isNullOrBlank()) {
                 val arr = JSONArray(raw)
                 for (i in 0 until arr.length()) {
@@ -369,9 +391,10 @@ private fun JarvisUnoApp(startListening: Boolean) {
         pcConnected = ok
         return ok
     }
-    LaunchedEffect(usePcFirst, ollamaUrl) {
+    LaunchedEffect(onboarded, usePcFirst, ollamaUrl) {
+        if (!onboarded) return@LaunchedEffect
         while (true) {
-            refreshPc()
+            try { refreshPc() } catch (_: Exception) { pcConnected = false }
             delay(20000)
         }
     }
@@ -1063,7 +1086,7 @@ private fun JarvisUnoApp(startListening: Boolean) {
     var recognizer by remember { mutableStateOf<SpeechRecognizer?>(null) }
     fun startListening() {
         stopSpeaking()
-        if (onlyMyVoice && prefs.getString("voice_print", "").isNullOrBlank()) {
+        if (onlyMyVoice && JarvisPrefs.string(prefs, "voice_print", "").isBlank()) {
             reply("Activa primero tu huella de voz en el engrane, $ownerName.")
             return
         }
@@ -1078,7 +1101,7 @@ private fun JarvisUnoApp(startListening: Boolean) {
                         reply("No te escuché bien, $ownerName. Otra vez, cerca del teléfono.")
                         return@withContext
                     }
-                    val stored = VoicePrint.decode(prefs.getString("voice_print", "") ?: "")
+                    val stored = VoicePrint.decode(JarvisPrefs.string(prefs, "voice_print", ""))
                     val similarity = VoicePrint.similarity(
                         VoicePrint.features(recording.pcm), stored
                     )

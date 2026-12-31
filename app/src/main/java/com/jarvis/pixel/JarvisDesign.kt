@@ -135,7 +135,7 @@ fun JarvisOrb(
     )
     val buffers = remember { OrbBuffers() }
     val plasmaPath = remember { Path() }
-    val voice = level.coerceIn(0f, 1f)
+    val voice = level.takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: 0f
     val energy = when (state) {
         OrbState.LISTENING, OrbState.SPEAKING -> 0.35f + voice * 0.65f
         OrbState.THINKING -> 0.6f
@@ -147,6 +147,11 @@ fun JarvisOrb(
     val deep = lerp(primary, Color.Black, 0.72f)
 
     Canvas(modifier = modifier) {
+        // Primera medición puede llegar en cero: sin tamaño no hay geometría
+        // válida (radios cero en degradados pueden lanzar excepción).
+        if (!size.width.isFinite() || !size.height.isFinite() ||
+            size.minDimension <= 1f || !angle.isFinite() || !pulse.isFinite()
+        ) return@Canvas
         val shake = if (state == OrbState.ERROR) sin(angle * 0.55f) * size.minDimension * 0.006f else 0f
         val center = Offset(size.width / 2f + shake, size.height / 2f)
         val maxR = size.minDimension / 2f
@@ -279,10 +284,12 @@ fun JarvisOrb(
                 val hx = LIGHT_X; val hy = LIGHT_Y; val hz = LIGHT_Z - 1f
                 val hl = sqrt(hx * hx + hy * hy + hz * hz)
                 val spec = max(0f, (mx * hx + my * hy + mz * hz) / hl).pow(42f)
-                val scale = focal / (focal + z)
+                val scale = focal / (focal + z).coerceAtLeast(focal * 0.35f)
                 val sx = center.x + x * scale
                 val sy = center.y + y * scale
-                if (havePrev && visible) {
+                if (havePrev && visible && sc < buffers.seg.size / 9 &&
+                    sx.isFinite() && sy.isFinite() && px.isFinite() && py.isFinite()
+                ) {
                     val o = sc * 9
                     buffers.seg[o] = px; buffers.seg[o + 1] = py
                     buffers.seg[o + 2] = sx; buffers.seg[o + 3] = sy
@@ -313,9 +320,10 @@ fun JarvisOrb(
             val tx = x * cos(prec) + z * sin(prec)
             z = -x * sin(prec) + z * cos(prec)
             x = tx
-            val scale = focal / (focal + z)
+            val scale = focal / (focal + z).coerceAtLeast(focal * 0.35f)
             val depth = (1f - (z / maxR + 1f) * 0.5f).coerceIn(0f, 1f) // 1 = frente
             val twinkle = 0.45f + 0.55f * (0.5f + 0.5f * sin(angle * 0.11f + i * 2.1f))
+            if (pc >= buffers.part.size / 5) break
             val o = pc * 5
             buffers.part[o] = center.x + x * scale
             buffers.part[o + 1] = center.y + y * scale
